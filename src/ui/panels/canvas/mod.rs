@@ -64,7 +64,21 @@ impl LaserApp {
         } else {
             egui::Color32::DARK_GRAY
         };
-        let text = format!("X: {:.3} mm, Y: {:.3} mm", mouse_x, mouse_y);
+        let grid = self.app_config.grid_step_mm;
+        let snapped = if mouse_x.is_finite()
+            && mouse_y.is_finite()
+            && grid > 0.0
+            && !ui.input(|i| i.modifiers.shift)
+        {
+            format!(
+                " ({:.3}, {:.3})",
+                (mouse_x / grid).round() * grid,
+                (mouse_y / grid).round() * grid,
+            )
+        } else {
+            String::new()
+        };
+        let text = format!("X: {:.3} mm, Y: {:.3} mm{}", mouse_x, mouse_y, snapped);
 
         painter_clone.text(
             egui::pos2(rect.min.x + 10.0, rect.max.y - 20.0),
@@ -77,6 +91,51 @@ impl LaserApp {
         let mut has_selection = !self.ui_state.selection.layers.is_empty();
         if self.ui_state.selection.layer.is_some() {
             has_selection = true;
+        }
+
+        // Text editing overlay for text layers
+        if self.canvas.editing_text.is_some() {
+            let (edit_idx, new_content_owned, finish) = {
+                let (idx, content) = self.canvas.editing_text.as_mut().unwrap();
+                let layer = self.project.layers.get(*idx);
+                let mut finish = false;
+                if let Some(layer) = layer {
+                    if let Some(b) = layer.bounds {
+                        let pos = transform.to_screen(b[0], b[3]);
+                        let w = transform.scale * (b[2] - b[0]) as f32;
+                        let h = transform.scale * (b[3] - b[1]) as f32;
+
+                        egui::Area::new(egui::Id::new("canvas_text_edit"))
+                            .fixed_pos(pos - egui::vec2(0.0, h))
+                            .show(ui.ctx(), |ui| {
+                                ui.style_mut().spacing.item_spacing = egui::vec2(0.0, 0.0);
+                                let resp = ui.add_sized(
+                                    egui::vec2(w.max(80.0), h.max(30.0)),
+                                    egui::TextEdit::multiline(content)
+                                        .desired_rows(2)
+                                        .font(egui::TextStyle::Body),
+                                );
+                                if resp.lost_focus() {
+                                    finish = true;
+                                }
+                            });
+                    }
+                }
+                (*idx, content.clone(), finish)
+            };
+
+            if finish {
+                self.push_history();
+                if let Some(l) = self.project.layers.get_mut(edit_idx) {
+                    let font_size = l.text_font_size().unwrap_or(10.0);
+                    l.set_text(new_content_owned, font_size);
+                    if l.name == "Text" || l.name.starts_with("Text ") {
+                        let base = if l.text_content().map_or(true, |c| c.is_empty()) { "Text".into() } else { l.text_content().unwrap().to_string() };
+                        l.name = base;
+                    }
+                }
+                self.canvas.editing_text = None;
+            }
         }
 
         response.context_menu(|ui| {

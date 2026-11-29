@@ -1,5 +1,5 @@
 use crate::core::tools::{
-    CircleTool, CurveTool, LineTool, RectTool, SelectTool, Tool, ToolContext, ToolEvent, ToolKind,
+    CircleTool, CurveTool, LineTool, RectTool, SelectTool, TextTool, Tool, ToolContext, ToolEvent, ToolKind,
     ToolResponse,
 };
 use crate::core::vector::CurvePoint;
@@ -14,6 +14,7 @@ pub struct ToolsState {
     pub curve: CurveTool,
     pub rect: RectTool,
     pub circle: CircleTool,
+    pub text_tool: TextTool,
     pub snap_mm: f64,
     pub snap_enabled: bool,
 }
@@ -27,6 +28,7 @@ impl Default for ToolsState {
             curve: CurveTool::new(),
             rect: RectTool::new(),
             circle: CircleTool::new(),
+            text_tool: TextTool::new(),
             snap_mm: SNAP_MM,
             snap_enabled: true,
         }
@@ -49,6 +51,7 @@ impl ToolsState {
             ToolKind::Curve => &self.curve,
             ToolKind::Rect => &self.rect,
             ToolKind::Circle => &self.circle,
+            ToolKind::Text => &self.text_tool,
         }
     }
 
@@ -59,6 +62,7 @@ impl ToolsState {
             ToolKind::Curve => &mut self.curve,
             ToolKind::Rect => &mut self.rect,
             ToolKind::Circle => &mut self.circle,
+            ToolKind::Text => &mut self.text_tool,
         }
     }
 

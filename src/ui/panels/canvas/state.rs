@@ -161,6 +161,8 @@ pub struct CanvasState {
     pub segment_cache: HashMap<String, SegmentCacheEntry>,
     pub preview_window: PreviewWindow,
     pub gcode_window: GcodeWindow,
+    /// Text editing state: layer index and current content being edited.
+    pub editing_text: Option<(usize, String)>,
 }
 
 impl std::fmt::Debug for CanvasState {
@@ -192,6 +194,7 @@ impl Default for CanvasState {
             segment_cache: HashMap::new(),
             preview_window: PreviewWindow::default(),
             gcode_window: GcodeWindow::default(),
+            editing_text: None,
         }
     }
 }

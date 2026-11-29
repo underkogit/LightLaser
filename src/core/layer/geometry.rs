@@ -40,7 +40,49 @@ pub fn layer_segments(layer: &Layer) -> Result<Vec<Segment>, String> {
             Ok(shift_to_origin(flipped))
         }
         LayerSource::Vector => Ok(vector_segments(layer)),
+        LayerSource::Text {
+            content,
+            font_size_mm,
+        } => text_segments(content, *font_size_mm, layer),
     }
+}
+
+fn text_segments(content: &str, font_size_mm: f64, layer: &Layer) -> Result<Vec<Segment>, String> {
+    let font_w = content.len() as f64 * font_size_mm * 0.6;
+    let font_h = font_size_mm * 1.2;
+    let width_mm = font_w.max(1.0);
+    let height_mm = font_h.max(1.0);
+
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{}mm" height="{}mm" viewBox="0 0 {} {}">
+  <rect x="0" y="0" width="{}" height="{}" fill="white"/>
+  <text x="0" y="{}" font-family="sans-serif" font-size="{}" fill="black">{}</text>
+</svg>"##,
+        width_mm,
+        height_mm,
+        width_mm,
+        height_mm,
+        width_mm,
+        height_mm,
+        font_size_mm * 0.9,
+        font_size_mm,
+        content
+    );
+
+    let tmp_dir = std::env::temp_dir().join("lightlaser-text");
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let tmp_path = tmp_dir.join(format!("text_{}.svg", layer.id));
+    std::fs::write(&tmp_path, &svg).map_err(|e| format!("write temp svg: {}", e))?;
+
+    let target_px = (layer.params.pixels_per_mm * width_mm)
+        .round()
+        .clamp(64.0, 4096.0) as u32;
+    let (box_w, box_h) = svg_raster_box(width_mm, height_mm, target_px);
+    let image = rasterize_svg_into_box(&tmp_path, box_w, box_h)
+        .map_err(|e| format!("text raster: {}", e))?;
+    let image = mirror::flip_image(image, layer.mirror_x, layer.mirror_y);
+    let raster = rasterize(&image, raster_options(layer), Some(width_mm));
+    Ok(raster_segments(&raster, layer))
 }
 
 fn shift_to_origin(mut segments: Vec<Segment>) -> Vec<Segment> {

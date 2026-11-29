@@ -9,6 +9,7 @@ pub enum ToolKind {
     Curve,
     Rect,
     Circle,
+    Text,
 }
 
 impl ToolKind {
@@ -19,6 +20,7 @@ impl ToolKind {
             ToolKind::Curve => egui_phosphor::regular::BEZIER_CURVE,
             ToolKind::Rect => egui_phosphor::regular::RECTANGLE,
             ToolKind::Circle => egui_phosphor::regular::CIRCLE,
+            ToolKind::Text => egui_phosphor::regular::TEXT_T,
         }
     }
 
@@ -29,6 +31,7 @@ impl ToolKind {
             ToolKind::Curve => "Draw curve",
             ToolKind::Rect => "Draw rectangle",
             ToolKind::Circle => "Draw circle",
+            ToolKind::Text => "Add text",
         }
     }
 }
@@ -71,6 +74,11 @@ pub enum ToolResponse {
 #[derive(Debug, Clone)]
 pub enum ToolCommit {
     Path(VectorPath),
+    TextAt {
+        position: CurvePoint,
+        content: String,
+        font_size_mm: f64,
+    },
 }
 
 use crate::core::vector::VectorPath;

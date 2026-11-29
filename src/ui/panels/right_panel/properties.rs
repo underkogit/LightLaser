@@ -96,6 +96,47 @@ impl LaserApp {
             self.right_panel_state.position_edit_layer = None;
         }
 
+        // Text content editing for text layers
+        if matches!(self.project.layers[idx].source, LayerSource::Text { .. }) {
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
+            ui.label(egui::RichText::new("Text").strong());
+            ui.add_space(4.0);
+
+            let mut text_content = self.project.layers[idx]
+                .text_content()
+                .unwrap_or("")
+                .to_string();
+            let mut font_size = self.project.layers[idx]
+                .text_font_size()
+                .unwrap_or(10.0);
+
+            let text_resp = ui.add_sized(
+                egui::vec2(ui.available_width(), 80.0),
+                egui::TextEdit::multiline(&mut text_content)
+                    .desired_rows(4)
+                    .hint_text("Enter text here..."),
+            );
+
+            ui.horizontal(|ui| {
+                ui.label("Font size (mm):");
+                ui.add(egui::DragValue::new(&mut font_size).speed(0.1).range(1.0..=100.0).suffix(" mm"));
+            });
+
+            if text_resp.lost_focus() || text_resp.changed() || ui.button("Apply").clicked() {
+                self.project.layers[idx].set_text(text_content, font_size);
+                self.right_panel_state.text_edit_layer = None;
+            }
+
+            if text_resp.gained_focus() {
+                self.right_panel_state.text_edit_layer = Some(idx);
+            }
+            if text_resp.has_focus() {
+                self.right_panel_state.text_edit_layer = Some(idx);
+            }
+        }
+
         ui.add_space(8.0);
         ui.separator();
         ui.add_space(4.0);
@@ -147,7 +188,7 @@ impl LaserApp {
 
         let is_raster = matches!(
             self.project.layers[idx].source,
-            LayerSource::Image { .. } | LayerSource::Svg { .. }
+            LayerSource::Image { .. } | LayerSource::Svg { .. } | LayerSource::Text { .. }
         );
         if is_raster && (is_svg && new_params.engrave_mode == EngraveMode::Raster || !is_svg) {
             ui.add_space(8.0);

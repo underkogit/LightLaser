@@ -15,6 +15,7 @@ impl LaserApp {
                 ToolKind::Curve,
                 ToolKind::Rect,
                 ToolKind::Circle,
+                ToolKind::Text,
             ] {
                 let selected = self.tools.current == kind;
                 let btn = egui::Button::new(egui::RichText::new(kind.icon()).size(18.0))

@@ -36,6 +36,9 @@ pub struct RightPanelState {
     /// adds a single entry to the undo history instead of one per frame.
     pub position_edit_layer: Option<usize>,
 
+    /// Layer whose text content is being edited by the user.
+    pub text_edit_layer: Option<usize>,
+
     pub group_rename: Option<GroupRename>,
 
     pub layer_drag: Option<LayerRowDrag>,
@@ -46,6 +49,7 @@ impl Default for RightPanelState {
         Self {
             active_tab: RightPanelTab::Layers,
             position_edit_layer: None,
+            text_edit_layer: None,
             group_rename: None,
             layer_drag: None,
         }

@@ -105,6 +105,18 @@ fn handle_select_input(
     if ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
         delete_selected(app);
     }
+
+    // Double-click on a text layer to start editing
+    if response.double_clicked_by(egui::PointerButton::Primary) {
+        if let Some(li) = app.canvas.hovered_layer {
+            if matches!(app.project.layers.get(li).map(|l| &l.source), Some(LayerSource::Text { .. })) {
+                if let Some(layer) = app.project.layers.get(li) {
+                    let content = layer.text_content().unwrap_or("").to_string();
+                    app.canvas.editing_text = Some((li, content));
+                }
+            }
+        }
+    }
 }
 
 fn update_cursor(
@@ -629,16 +641,47 @@ fn handle_tool_input(
 
 fn apply_commits(app: &mut LaserApp, commits: Vec<ToolCommit>) {
     let mut shapes: Vec<VectorShape> = Vec::new();
+    let mut text_layer: Option<(CurvePoint, String, f64)> = None;
     for c in commits {
-        let ToolCommit::Path(p) = c;
-        if p.nodes.len() < 2 {
-            continue;
+        match c {
+            ToolCommit::Path(p) => {
+                if p.nodes.len() < 2 {
+                    continue;
+                }
+                shapes.push(VectorShape {
+                    nodes: p.nodes,
+                    stroke: p.stroke,
+                    closed: p.closed,
+                });
+            }
+            ToolCommit::TextAt {
+                position,
+                content,
+                font_size_mm,
+            } => {
+                text_layer = Some((position, content, font_size_mm));
+            }
         }
-        shapes.push(VectorShape {
-            nodes: p.nodes,
-            stroke: p.stroke,
-            closed: p.closed,
-        });
+    }
+
+    if let Some((pos, content, font_size)) = text_layer {
+        app.push_history();
+        let font_w = font_size * content.len() as f64 * 0.6;
+        let font_h = font_size * 1.2;
+        let mut layer = Layer::new(
+            if content.is_empty() { "Text".into() } else { content.clone() },
+            LayerSource::Text {
+                content,
+                font_size_mm: font_size,
+            },
+        );
+        layer.set_bounds(pos.x, pos.y, pos.x + font_w, pos.y + font_h);
+        let new_idx = app.project.add_layer(layer);
+        app.ui_state.selection.set_single_layer(new_idx);
+        app.ui_state.selection.shape = None;
+        app.ui_state.selection.node = None;
+        app.ui_state.selection.handle = None;
+        return;
     }
 
     if shapes.is_empty() {

@@ -16,13 +16,14 @@ pub enum EngraveMode {
     Lines,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub enum LayerSource {
     Image { path: String },
     Svg { path: String },
     Gcode { path: String },
     Gerber { path: String },
     Vector,
+    Text { content: String, font_size_mm: f64 },
 }
 
 impl LayerSource {
@@ -33,6 +34,7 @@ impl LayerSource {
             LayerSource::Gcode { .. } => "gcode",
             LayerSource::Gerber { .. } => "gerber",
             LayerSource::Vector => "vector",
+            LayerSource::Text { .. } => "text",
         }
     }
 
@@ -44,6 +46,7 @@ impl LayerSource {
             LayerSource::Gcode { .. } => "GCode",
             LayerSource::Gerber { .. } => "Gerber",
             LayerSource::Vector => "Vector",
+            LayerSource::Text { .. } => "Text",
         }
     }
 }
@@ -212,8 +215,47 @@ impl Layer {
     pub fn is_raster(&self) -> bool {
         matches!(
             self.source,
-            LayerSource::Image { .. } | LayerSource::Svg { .. }
+            LayerSource::Image { .. } | LayerSource::Svg { .. } | LayerSource::Text { .. }
         )
+    }
+
+    pub fn text_content(&self) -> Option<&str> {
+        if let LayerSource::Text { content, .. } = &self.source {
+            Some(content.as_str())
+        } else {
+            None
+        }
+    }
+
+    pub fn text_font_size(&self) -> Option<f64> {
+        if let LayerSource::Text { font_size_mm, .. } = &self.source {
+            Some(*font_size_mm)
+        } else {
+            None
+        }
+    }
+
+    pub fn set_text(&mut self, content: String, font_size_mm: f64) {
+        let mut old_content = String::new();
+        let mut old_size = font_size_mm;
+        if let LayerSource::Text { content: c, font_size_mm: s } = &self.source {
+            old_content = c.clone();
+            old_size = *s;
+        }
+        let font_w = font_size_mm * content.len() as f64 * 0.6;
+        let font_h = font_size_mm * 1.2;
+        if let Some(b) = self.bounds.as_mut() {
+            let w = b[2] - b[0];
+            let h = b[3] - b[1];
+            let (old_w, old_h) = (old_size * old_content.len() as f64 * 0.6, old_size * 1.2);
+            let dx = if old_w > 0.0 { (w - old_w) * 0.5 } else { 0.0 };
+            let dy = if old_h > 0.0 { (h - old_h) * 0.5 } else { 0.0 };
+            b[0] -= dx;
+            b[1] -= dy;
+            b[2] = b[0] + font_w;
+            b[3] = b[1] + font_h;
+        }
+        self.source = LayerSource::Text { content, font_size_mm };
     }
 
     pub fn recompute_bounds(&mut self) {

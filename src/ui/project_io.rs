@@ -29,6 +29,7 @@ impl FileKind {
             LayerSource::Gcode { .. } => Some(Self::Gcode),
             LayerSource::Gerber { .. } => Some(Self::Gerber),
             LayerSource::Vector => None,
+            LayerSource::Text { .. } => None,
         }
     }
 

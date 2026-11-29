@@ -398,5 +398,6 @@ fn hover_text(name: &str, source: &LayerSource) -> String {
         | LayerSource::Gcode { path }
         | LayerSource::Gerber { path } => format!("{name}\n{path}"),
         LayerSource::Vector => name.to_string(),
+        LayerSource::Text { .. } => "Text".to_string(),
     }
 }

@@ -497,6 +497,10 @@ fn draw_layer(
     let key = match &layer.source {
         LayerSource::Image { path } => Some(("img", path.clone())),
         LayerSource::Svg { path } => Some(("svg", path.clone())),
+        LayerSource::Text {
+            content,
+            font_size_mm,
+        } => Some(("txt", format!("{}:{}", font_size_mm, content))),
         _ => None,
     };
 
@@ -674,6 +678,29 @@ fn load_layer_texture(kind: &str, path: &str, bounds: (f64, f64, f64, f64)) -> e
     let target_w = 1024u32;
     let target_h = ((target_w as f64) * aspect).round().clamp(1.0, 4096.0) as u32;
 
+    if kind == "txt" {
+        let (box_w, box_h) = svg_raster_box(width_mm, height_mm, target_w);
+        let svg = make_text_svg(path, width_mm, height_mm);
+        let tmp_dir = std::env::temp_dir().join("lightlaser-text-tex");
+        let _ = std::fs::create_dir_all(&tmp_dir);
+        let tmp_path = tmp_dir.join(format!("_{}.svg", path.replace(':', "_")));
+        let _ = std::fs::write(&tmp_path, &svg);
+        match rasterize_svg_into_box(&tmp_path, box_w, box_h) {
+            Ok(image) => {
+                let rgba = image.to_rgba8();
+                let (w, h) = rgba.dimensions();
+                return egui::ColorImage::from_rgba_unmultiplied(
+                    [w as usize, h as usize],
+                    rgba.as_raw(),
+                );
+            }
+            Err(e) => {
+                log::warn!("text texture failed: {}", e);
+                return egui::ColorImage::filled([1, 1], Color32::TRANSPARENT);
+            }
+        }
+    }
+
     if kind == "svg" {
         // The box carries the layer's aspect ratio, so drawing this texture into the layer's
         // bounds cannot stretch the drawing.
@@ -706,4 +733,29 @@ fn load_layer_texture(kind: &str, path: &str, bounds: (f64, f64, f64, f64)) -> e
     } else {
         egui::ColorImage::filled([1, 1], Color32::TRANSPARENT)
     }
+}
+
+fn make_text_svg(id: &str, width_mm: f64, height_mm: f64) -> String {
+    let content = id
+        .split_once(':')
+        .map(|(_, rest)| rest)
+        .unwrap_or("")
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect::<String>();
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{}mm" height="{}mm" viewBox="0 0 {} {}">
+  <rect x="0" y="0" width="{}" height="{}" fill="white"/>
+  <text x="0" y="{}" font-family="sans-serif" font-size="{}" fill="black">{}</text>
+</svg>"##,
+        width_mm,
+        height_mm,
+        width_mm,
+        height_mm,
+        width_mm,
+        height_mm,
+        height_mm * 0.8,
+        height_mm * 0.8,
+        content,
+    )
 }
