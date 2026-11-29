@@ -357,3 +357,4 @@ processed prefix of the segment list.
 5. `src/ui/widget/job.rs` — how a document becomes G-code.
 6. `src/ui/panels/canvas/mod.rs` and `input.rs` — how drawing and editing feel.
 7. `src/comm/streamer.rs` — how bytes reach the controller.
+

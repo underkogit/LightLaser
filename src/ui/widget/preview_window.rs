@@ -2,10 +2,12 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 
+use crate::core::gcode::{MotionKind, parse_line};
+use crate::core::job::layer_commands;
 use crate::core::layer::{Layer, layer_segments, placement};
-use crate::ui::line_raster;
-use crate::ui::panels::canvas::state::PreviewWindow;
 use crate::ui::LaserApp;
+use crate::ui::line_raster;
+use crate::ui::panels::canvas::state::{PathMode, PreviewWindow};
 
 /// Rasterizations that took less than this are cheap enough to redo on every frame.
 const CHEAP_RENDER: Duration = Duration::from_millis(4);
@@ -87,7 +89,9 @@ impl LaserApp {
                 }
 
                 let ppp = ui.ctx().pixels_per_point();
-                update_preview_raster(ui.ctx(), &mut self.canvas.preview_window, rect, ppp);
+                if self.canvas.preview_window.path_mode.shows_laser() {
+                    update_preview_raster(ui.ctx(), &mut self.canvas.preview_window, rect, ppp);
+                }
 
                 draw_preview_grid_lines(
                     &painter,
@@ -99,16 +103,40 @@ impl LaserApp {
                 draw_preview_bounds(&painter, rect, &self.canvas.preview_window);
                 draw_preview_raster(&painter, rect, &self.canvas.preview_window);
 
+                draw_preview_travel(&painter, rect, &self.canvas.preview_window);
+
                 ui.separator();
 
                 ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("preview_path_mode")
+                        .selected_text(self.canvas.preview_window.path_mode.label())
+                        .width(150.0)
+                        .show_ui(ui, |ui| {
+                            for mode in PathMode::ALL {
+                                ui.selectable_value(
+                                    &mut self.canvas.preview_window.path_mode,
+                                    mode,
+                                    mode.label(),
+                                );
+                            }
+                        });
+
+                    if ui.button("Export").clicked() {
+                        export_preview(self);
+                    }
                     if ui.button("Refresh").clicked() {
                         self.canvas.preview_window.pending = true;
                     }
                     if ui.button("Fit").clicked() {
                         self.canvas.preview_window.pending_fit = true;
                     }
-                    let count = self.canvas.preview_window.lines.len();
+
+                    let mode = self.canvas.preview_window.path_mode;
+                    let count = if mode.shows_laser() {
+                        self.canvas.preview_window.lines.len()
+                    } else {
+                        self.canvas.preview_window.travel_lines.len()
+                    };
                     ui.label(format!("Segments: {}", count));
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -170,6 +198,36 @@ impl LaserApp {
     }
 }
 
+fn collect_travel_lines(app: &LaserApp) -> Vec<(f64, f64, f64, f64)> {
+    let mut travel: Vec<(f64, f64, f64, f64)> = Vec::new();
+    let mut pos = (0.0_f64, 0.0_f64);
+
+    for layer in &app.project.layers {
+        if !app.project.layer_enabled(layer) || !app.project.layer_visible(layer) {
+            continue;
+        }
+
+        let cmds = layer_commands(layer, app.project.machine.spindle_max).unwrap_or_default();
+
+        for cmd in cmds {
+            let parsed = parse_line(&cmd.raw);
+            if parsed.motion.is_none() {
+                continue;
+            }
+
+            let next = (parsed.x.unwrap_or(pos.0), parsed.y.unwrap_or(pos.1));
+
+            if parsed.motion == Some(MotionKind::Rapid) && next != pos {
+                travel.push((pos.0, pos.1, next.0, next.1));
+            }
+
+            pos = next;
+        }
+    }
+
+    travel
+}
+
 fn rebuild_preview(app: &mut LaserApp) {
     let mut lines: Vec<(f64, f64, f64, f64)> = Vec::new();
 
@@ -177,16 +235,17 @@ fn rebuild_preview(app: &mut LaserApp) {
         if !app.project.layer_enabled(layer) || !app.project.layer_visible(layer) {
             continue;
         }
-        let segments = build_layer_segments(layer);
-        lines.extend(segments);
+        lines.extend(build_layer_segments(layer));
     }
+
+    let travel = collect_travel_lines(app);
 
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
 
-    for (x0, y0, x1, y1) in &lines {
+    for (x0, y0, x1, y1) in lines.iter().chain(travel.iter()) {
         min_x = min_x.min(*x0).min(*x1);
         min_y = min_y.min(*y0).min(*y1);
         max_x = max_x.max(*x0).max(*x1);
@@ -200,6 +259,7 @@ fn rebuild_preview(app: &mut LaserApp) {
     };
 
     app.canvas.preview_window.lines = lines;
+    app.canvas.preview_window.travel_lines = travel;
     app.canvas.preview_window.bounds = bounds;
     app.canvas.preview_window.progress = 1.0;
     app.canvas.preview_window.revision = app.canvas.preview_window.revision.wrapping_add(1);
@@ -594,7 +654,92 @@ fn upload_image(
     }
 }
 
+fn draw_preview_travel(painter: &egui::Painter, rect: Rect, pw: &PreviewWindow) {
+    if !pw.path_mode.shows_travel() || pw.travel_lines.is_empty() {
+        return;
+    }
+    let stroke = Stroke::new(1.5, Color32::from_rgb(50, 100, 255));
+    let mut shapes = Vec::with_capacity(pw.travel_lines.len());
+    for &(x0, y0, x1, y1) in &pw.travel_lines {
+        let p0 = to_screen(pw, rect, x0, y0);
+        let p1 = to_screen(pw, rect, x1, y1);
+        shapes.push(egui::Shape::line_segment([p0, p1], stroke));
+    }
+    painter.extend(shapes);
+}
+
+fn export_preview(app: &LaserApp) {
+    use std::io::Write;
+
+    let pw = &app.canvas.preview_window;
+    let mode = pw.path_mode;
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let stem = app
+        .current_project_path
+        .as_ref()
+        .and_then(|p| p.file_stem())
+        .and_then(|s| s.to_str())
+        .unwrap_or("toolpath");
+
+    let Some(path) = rfd::FileDialog::new()
+        .add_filter("Text", &["txt"])
+        .set_file_name(format!("{stem}_{}.txt", timestamp))
+        .save_file()
+    else {
+        return;
+    };
+
+    let mut f = match std::fs::File::create(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("Export failed: {}", e);
+            return;
+        }
+    };
+
+    writeln!(f, "# LightLaser toolpath export").ok();
+    writeln!(f, "# timestamp: {}", timestamp).ok();
+    writeln!(f, "# mode: {}", mode.label()).ok();
+    writeln!(f, "#").ok();
+    writeln!(f, "# S: laser (G1), T: travel (G0)").ok();
+    writeln!(f, "# format: op x0 y0 x1 y1").ok();
+    writeln!(f, "#").ok();
+
+    let mut laser_count = 0;
+    let mut travel_count = 0;
+
+    if mode.shows_laser() {
+        for &(x0, y0, x1, y1) in &pw.lines {
+            writeln!(f, "S {:.4} {:.4} {:.4} {:.4}", x0, y0, x1, y1).ok();
+            laser_count += 1;
+        }
+    }
+
+    if mode.shows_travel() {
+        for &(x0, y0, x1, y1) in &pw.travel_lines {
+            writeln!(f, "T {:.4} {:.4} {:.4} {:.4}", x0, y0, x1, y1).ok();
+            travel_count += 1;
+        }
+    }
+
+    eprintln!(
+        "Exported {} laser + {} travel segments ({}) to {}",
+        laser_count,
+        travel_count,
+        mode.label(),
+        path.display()
+    );
+}
+
 fn draw_preview_raster(painter: &egui::Painter, rect: Rect, pw: &PreviewWindow) {
+    if !pw.path_mode.shows_laser() {
+        return;
+    }
+
     let (x0, y0, x1, y1) = pw.raster.world_rect;
     if !(x1 > x0 && y1 > y0) {
         return;

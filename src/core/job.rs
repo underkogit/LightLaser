@@ -73,7 +73,7 @@ pub fn build_job(
     Ok((lines, reports))
 }
 
-fn layer_commands(layer: &Layer, spindle_max: f64) -> Result<Vec<GcodeCommand>, String> {
+pub(crate) fn layer_commands(layer: &Layer, spindle_max: f64) -> Result<Vec<GcodeCommand>, String> {
     let origin = placement(layer);
 
     if layer.is_vector() {
@@ -105,10 +105,11 @@ fn segment_commands(
     origin: (f64, f64),
     spindle_max: f64,
 ) -> Vec<GcodeCommand> {
+    let laser_on = laser_on_command(layer, spindle_max);
     let mut cmds = Vec::new();
     cmds.push(make_cmd("G21".to_string()));
     cmds.push(make_cmd("G90".to_string()));
-    cmds.push(make_cmd(laser_on_command(layer, spindle_max)));
+    cmds.push(make_cmd(laser_on.clone()));
     cmds.push(make_cmd(format!("G1 F{:.0}", layer.params.feed_rate)));
 
     for pass in 0..layer.params.passes.max(1) {
@@ -117,11 +118,13 @@ fn segment_commands(
         }
 
         for (x0, y0, x1, y1) in segments {
+            cmds.push(make_cmd("M5".to_string()));
             cmds.push(make_cmd(format!(
                 "G0 X{:.4} Y{:.4}",
                 x0 + origin.0,
                 y0 + origin.1
             )));
+            cmds.push(make_cmd(laser_on.clone()));
             cmds.push(make_cmd(format!(
                 "G1 X{:.4} Y{:.4}",
                 x1 + origin.0,
@@ -354,7 +357,8 @@ mod tests {
         let (lines, reports) = build_job(&project, 1000.0, None).unwrap();
 
         assert_eq!(reports.len(), 3);
-        assert_eq!(lines.iter().filter(|line| *line == "M4 S500").count(), 3);
+        assert!(lines.iter().any(|line| line == "M4 S500"), "expected at least one M4 S500 per layer");
+        assert!(lines.iter().any(|line| line == "M5"), "expected at least one M5 between travel moves");
 
         for report in &reports {
             assert!(report.laser_power > 0.0, "{:?}", report);

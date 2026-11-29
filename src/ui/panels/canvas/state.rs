@@ -40,9 +40,38 @@ pub struct LayerDragState {
     pub start_shape_nodes: Vec<Vec<crate::core::vector::PathNode>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathMode {
+    All,
+    Laser,
+    Travel,
+}
+
+impl PathMode {
+    pub const ALL: [PathMode; 3] = [PathMode::All, PathMode::Laser, PathMode::Travel];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            PathMode::All => "All moves",
+            PathMode::Laser => "Laser only (G1)",
+            PathMode::Travel => "Travel only (G0)",
+        }
+    }
+
+    pub fn shows_laser(self) -> bool {
+        matches!(self, PathMode::All | PathMode::Laser)
+    }
+
+    pub fn shows_travel(self) -> bool {
+        matches!(self, PathMode::All | PathMode::Travel)
+    }
+}
+
 pub struct PreviewWindow {
     pub open: bool,
     pub lines: Vec<(f64, f64, f64, f64)>,
+    pub travel_lines: Vec<(f64, f64, f64, f64)>,
+    pub path_mode: PathMode,
     pub bounds: Option<(f64, f64, f64, f64)>,
     pub zoom: f32,
     pub offset: Vec2,
@@ -108,6 +137,8 @@ impl Default for PreviewWindow {
         Self {
             open: false,
             lines: Vec::new(),
+            travel_lines: Vec::new(),
+            path_mode: PathMode::All,
             bounds: None,
             zoom: 1.0,
             offset: Vec2::ZERO,
