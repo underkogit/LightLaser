@@ -103,7 +103,7 @@ fn shift_to_origin(mut segments: Vec<Segment>) -> Vec<Segment> {
 fn size_mm(layer: &Layer) -> (f64, f64) {
     layer
         .bounds()
-        .map(|b| ((b.2 - b.0).max(1.0), (b.3 - b.1).max(1.0)))
+        .map(|b| ((b.2 - b.0).max(1e-3), (b.3 - b.1).max(1e-3)))
         .unwrap_or((100.0, 100.0))
 }
 
@@ -112,6 +112,7 @@ fn raster_options(layer: &Layer) -> RasterizeOptions {
         pixels_per_mm: layer.params.pixels_per_mm,
         threshold: layer.params.threshold,
         invert: layer.params.invert,
+        dither: layer.params.dither,
     }
 }
 

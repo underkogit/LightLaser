@@ -5,6 +5,7 @@ pub struct RasterizeOptions {
     pub pixels_per_mm: f64,
     pub threshold: u8,
     pub invert: bool,
+    pub dither: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -16,6 +17,15 @@ pub struct RasterImage {
     pub pixels: GrayImage,
     pub threshold: u8,
     pub invert: bool,
+    pub dither: bool,
+}
+
+const BAYER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+
+fn dither_threshold(x: u32, y: u32, threshold: u8) -> u8 {
+    let cell = BAYER[(y % 4) as usize][(x % 4) as usize] as f64;
+    let offset = (cell / 16.0 - 0.5) * 128.0;
+    (threshold as f64 + offset).clamp(0.0, 255.0) as u8
 }
 
 impl RasterImage {
@@ -33,7 +43,12 @@ impl RasterImage {
         }
         let luma = self.pixels.get_pixel(x, y).0[0];
         let effective = if self.invert { 255 - luma } else { luma };
-        effective < self.threshold
+        let limit = if self.dither {
+            dither_threshold(x, y, self.threshold)
+        } else {
+            self.threshold
+        };
+        effective < limit
     }
 }
 
@@ -68,5 +83,52 @@ pub fn rasterize(
         pixels: gray,
         threshold: options.threshold,
         invert: options.invert,
+        dither: options.dither,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat_raster(luma: u8, dither: bool) -> RasterImage {
+        let mut pixels = GrayImage::new(4, 4);
+        for pixel in pixels.pixels_mut() {
+            *pixel = image::Luma([luma]);
+        }
+
+        RasterImage {
+            px_width: 4,
+            px_height: 4,
+            width_mm: 1.0,
+            height_mm: 1.0,
+            pixels,
+            threshold: 128,
+            invert: false,
+            dither,
+        }
+    }
+
+    fn dark_count(raster: &RasterImage) -> usize {
+        (0..raster.px_height)
+            .flat_map(|y| (0..raster.px_width).map(move |x| (x, y)))
+            .filter(|(x, y)| raster.is_dark(*x, *y))
+            .count()
+    }
+
+    #[test]
+    fn dither_breaks_up_a_flat_gray_field() {
+        let plain = flat_raster(120, false);
+        let dithered = flat_raster(120, true);
+
+        assert_eq!(dark_count(&plain), 16);
+        assert!(dark_count(&dithered) > 0, "dither must keep some pixels");
+        assert!(dark_count(&dithered) < 16, "dither must drop some pixels");
+    }
+
+    #[test]
+    fn dither_keeps_solid_black_and_white() {
+        assert_eq!(dark_count(&flat_raster(0, true)), 16);
+        assert_eq!(dark_count(&flat_raster(255, true)), 0);
     }
 }

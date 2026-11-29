@@ -67,10 +67,20 @@ impl PathMode {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ToolMove {
+    pub travel: bool,
+    pub x0: f64,
+    pub y0: f64,
+    pub x1: f64,
+    pub y1: f64,
+}
+
 pub struct PreviewWindow {
     pub open: bool,
     pub lines: Vec<(f64, f64, f64, f64)>,
     pub travel_lines: Vec<(f64, f64, f64, f64)>,
+    pub moves: Vec<ToolMove>,
     pub path_mode: PathMode,
     pub bounds: Option<(f64, f64, f64, f64)>,
     pub zoom: f32,
@@ -138,6 +148,7 @@ impl Default for PreviewWindow {
             open: false,
             lines: Vec::new(),
             travel_lines: Vec::new(),
+            moves: Vec::new(),
             path_mode: PathMode::All,
             bounds: None,
             zoom: 1.0,

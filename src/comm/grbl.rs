@@ -213,17 +213,27 @@ impl GrblConnection {
         self.send_and_wait_ok(&cmd)
     }
 
-    pub fn query_status(&mut self) -> Result<GrblStatus, GrblError> {
+    pub fn query_status(&mut self) -> Result<(Option<GrblStatus>, Vec<String>), GrblError> {
         self.conn.write_raw(b"?")?;
+
+        let mut status = None;
+        let mut other = Vec::new();
+
         for _ in 0..10 {
-            if let Some(line) = self.conn.read_line()? {
-                if let Some(s) = GrblStatus::parse(&line) {
-                    return Ok(s);
-                }
+            match self.conn.read_line()? {
+                Some(line) => match GrblStatus::parse(&line) {
+                    Some(s) => {
+                        status = Some(s);
+                        break;
+                    }
+                    None => other.push(line),
+                },
+                None => {}
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        Err(GrblError::NoResponse("no status".to_string()))
+
+        Ok((status, other))
     }
 
     pub fn write_line_raw(&mut self, line: &str) -> Result<(), GrblError> {

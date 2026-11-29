@@ -23,6 +23,12 @@ pub struct MachineConfig {
     /// How many times the whole job is run.
     #[serde(default = "default_passes")]
     pub passes: u32,
+
+    #[serde(default)]
+    pub start_gcode: String,
+
+    #[serde(default)]
+    pub end_gcode: String,
 }
 
 impl Default for MachineConfig {
@@ -35,7 +41,20 @@ impl Default for MachineConfig {
             jog_step: default_jog_step(),
             spindle_max: default_spindle_max(),
             passes: default_passes(),
+            start_gcode: String::new(),
+            end_gcode: String::new(),
         }
+    }
+}
+
+impl MachineConfig {
+    pub fn gcode_block(source: &str) -> Vec<String> {
+        source
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect()
     }
 }
 
@@ -75,5 +94,34 @@ mod tests {
         .unwrap();
 
         assert_eq!(machine.spindle_max, 1000.0);
+    }
+
+    #[test]
+    fn projects_saved_before_start_end_gcode_get_empty_blocks() {
+        let machine: MachineConfig = toml::from_str("port = \"COM14\"\n").unwrap();
+
+        assert!(machine.start_gcode.is_empty());
+        assert!(machine.end_gcode.is_empty());
+    }
+
+    #[test]
+    fn start_and_end_gcode_survive_a_toml_round_trip() {
+        let mut machine = MachineConfig::default();
+        machine.start_gcode = "G28\nM3 S0".to_string();
+        machine.end_gcode = "M5\nM2".to_string();
+
+        let text = toml::to_string(&machine).unwrap();
+        let restored: MachineConfig = toml::from_str(&text).unwrap();
+
+        assert_eq!(restored.start_gcode, machine.start_gcode);
+        assert_eq!(restored.end_gcode, machine.end_gcode);
+    }
+
+    #[test]
+    fn gcode_block_drops_blank_lines() {
+        assert_eq!(
+            MachineConfig::gcode_block("  G28  \n\n\tG92 X0\n"),
+            vec!["G28", "G92 X0"]
+        );
     }
 }

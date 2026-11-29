@@ -6,4 +6,5 @@ pub mod gcode_window;
 pub mod job;
 pub mod preview_window;
 pub mod settings_window;
+pub mod start_end_gcode;
 pub mod status_bar;

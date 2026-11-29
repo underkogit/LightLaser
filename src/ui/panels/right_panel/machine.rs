@@ -99,6 +99,7 @@ impl LaserApp {
                 .clicked()
             {
                 self.streamer.send(StreamerCommand::Stop);
+                self.job_progress = (0, 0);
             }
         });
 
@@ -119,7 +120,7 @@ impl LaserApp {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    connected,
+                    connected && is_idle,
                     egui::Button::new(format!("{}", egui_phosphor::regular::HOUSE)),
                 )
                 .on_hover_text(t!("ui.tip.home").to_string())
@@ -130,7 +131,7 @@ impl LaserApp {
 
             if ui
                 .add_enabled(
-                    connected,
+                    connected && is_idle,
                     egui::Button::new(format!("{}", egui_phosphor::regular::LOCK_OPEN)),
                 )
                 .on_hover_text(t!("ui.tip.unlock").to_string())
@@ -178,6 +179,19 @@ impl LaserApp {
                 .range(1..=100),
         )
         .on_hover_text(t!("ui.tip.machine_passes").to_string());
+
+        ui.add_space(4.0);
+        if ui
+            .add(egui::Button::new(format!(
+                "{} {}",
+                egui_phosphor::regular::CODE,
+                t!("ui.button.start_end_gcode")
+            )))
+            .on_hover_text(t!("ui.tip.start_end_gcode").to_string())
+            .clicked()
+        {
+            self.start_end_gcode_open = true;
+        }
 
         ui.add_space(4.0);
         ui.label(

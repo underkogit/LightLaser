@@ -77,12 +77,9 @@ pub fn engrave_segments(
                     }
                     (false, Some(start_col)) => {
                         let end_col = last_col.unwrap_or(start_col);
-                        let (lo, hi) = if start_col <= end_col {
-                            (start_col, end_col)
-                        } else {
-                            (end_col, start_col)
-                        };
-                        segs.push(run_segment(origin_x, y, lo, hi, step_x));
+                        segs.push(run_segment(
+                            origin_x, y, start_col, end_col, step_x, reverse,
+                        ));
                         run_start = None;
                         last_col = None;
                     }
@@ -91,12 +88,9 @@ pub fn engrave_segments(
             }
 
             if let (Some(start_col), Some(end_col)) = (run_start, last_col) {
-                let (lo, hi) = if start_col <= end_col {
-                    (start_col, end_col)
-                } else {
-                    (end_col, start_col)
-                };
-                segs.push(run_segment(origin_x, y, lo, hi, step_x));
+                segs.push(run_segment(
+                    origin_x, y, start_col, end_col, step_x, reverse,
+                ));
             }
         }
     }
@@ -104,15 +98,23 @@ pub fn engrave_segments(
     Ok(segs)
 }
 
-/// A dark run that is a single pixel wide would turn into a zero length move, and a zero
-/// length move never fires the laser in laser mode. It is widened to one pixel of travel.
-fn run_segment(origin_x: f64, y: f64, lo: u32, hi: u32, step_x: f64) -> EngraveSegment {
-    let x0 = origin_x + (lo as f64) * step_x;
-    let mut x1 = origin_x + (hi as f64) * step_x;
+fn run_segment(
+    origin_x: f64,
+    y: f64,
+    from_px: u32,
+    to_px: u32,
+    step_x: f64,
+    reverse: bool,
+) -> EngraveSegment {
+    let (lo, hi) = if from_px <= to_px {
+        (from_px, to_px)
+    } else {
+        (to_px, from_px)
+    };
 
-    if (x1 - x0).abs() < step_x * 0.5 {
-        x1 = x0 + step_x;
-    }
+    let near = origin_x + (lo as f64) * step_x;
+    let far = origin_x + ((hi + 1) as f64) * step_x;
+    let (x0, x1) = if reverse { (far, near) } else { (near, far) };
 
     EngraveSegment {
         x0,
@@ -136,6 +138,7 @@ mod tests {
             pixels: image::GrayImage::new(4, 1),
             threshold: 128,
             invert: false,
+            dither: false,
         }
     }
 
@@ -157,5 +160,32 @@ mod tests {
         let segments = engrave_segments(&dark_raster(), &params, (0.0, 0.0)).unwrap();
 
         assert_eq!(segments.len(), 3);
+    }
+
+    #[test]
+    fn rows_alternate_cut_direction() {
+        let mut pixels = image::GrayImage::new(2, 2);
+        for pixel in pixels.pixels_mut() {
+            *pixel = image::Luma([0]);
+        }
+
+        let raster = RasterImage {
+            px_width: 2,
+            px_height: 2,
+            width_mm: 2.0,
+            height_mm: 2.0,
+            pixels,
+            threshold: 128,
+            invert: false,
+            dither: false,
+        };
+
+        let segments = engrave_segments(&raster, &LayerParams::default(), (0.0, 0.0)).unwrap();
+
+        assert_eq!(segments.len(), 2);
+        assert_eq!(segments[0].x0, 0.0);
+        assert_eq!(segments[0].x1, 2.0);
+        assert_eq!(segments[1].x0, 2.0);
+        assert_eq!(segments[1].x1, 0.0);
     }
 }

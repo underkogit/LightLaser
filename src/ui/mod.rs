@@ -59,6 +59,7 @@ pub struct LaserApp {
 
     pub(crate) connection_dialog_open: bool,
     pub(crate) export_dialog_open: bool,
+    pub(crate) start_end_gcode_open: bool,
     pub(crate) settings_open: bool,
     pub(crate) settings_tab: SettingsTab,
     pub(crate) console_open: bool,
@@ -98,6 +99,7 @@ impl LaserApp {
             config_folder,
             connection_dialog_open: false,
             export_dialog_open: false,
+            start_end_gcode_open: false,
             settings_open: false,
             settings_tab: SettingsTab::default(),
             console_open: false,
@@ -172,6 +174,9 @@ impl LaserApp {
                 GrblEvent::JobFinished { success } => {
                     log::info!("Job finished: success={}", success);
                     self.streamer_state = StreamerState::Idle;
+                    if !success {
+                        self.job_progress = (0, 0);
+                    }
                 }
             }
         }
@@ -347,6 +352,7 @@ impl eframe::App for LaserApp {
 
         self.ui_connection_dialog(ui.ctx());
         self.ui_export_dialog(ui.ctx());
+        self.ui_start_end_gcode(ui.ctx());
         self.ui_preview_window(ui.ctx());
         self.ui_gcode_window(ui.ctx());
         self.ui_settings_window(ui.ctx());

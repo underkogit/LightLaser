@@ -17,6 +17,19 @@ impl LaserApp {
 
                     self.ui_top_menu(ui);
 
+                    let project_name = self
+                        .current_project_path
+                        .as_ref()
+                        .and_then(|path| path.file_name())
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    if !project_name.is_empty() {
+                        ui.label(
+                            egui::RichText::new(project_name)
+                                .color(crate::ui::colors::PROJECT_NAME),
+                        );
+                    }
+
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                         self.ui_top_status(ui);
                         ui.add_space(8.0);

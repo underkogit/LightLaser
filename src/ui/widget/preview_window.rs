@@ -2,12 +2,12 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, Pos2, Rect, Stroke, Vec2};
 
+use crate::core::config::MachineConfig;
 use crate::core::gcode::{MotionKind, parse_line};
-use crate::core::job::layer_commands;
-use crate::core::layer::{Layer, layer_segments, placement};
+use crate::core::job::preview_job_lines;
 use crate::ui::LaserApp;
 use crate::ui::line_raster;
-use crate::ui::panels::canvas::state::{PathMode, PreviewWindow};
+use crate::ui::panels::canvas::state::{PathMode, PreviewWindow, ToolMove};
 
 /// Rasterizations that took less than this are cheap enough to redo on every frame.
 const CHEAP_RENDER: Duration = Duration::from_millis(4);
@@ -198,54 +198,72 @@ impl LaserApp {
     }
 }
 
-fn collect_travel_lines(app: &LaserApp) -> Vec<(f64, f64, f64, f64)> {
-    let mut travel: Vec<(f64, f64, f64, f64)> = Vec::new();
+struct Toolpath {
+    cuts: Vec<(f64, f64, f64, f64)>,
+    travels: Vec<(f64, f64, f64, f64)>,
+    moves: Vec<ToolMove>,
+}
+
+fn collect_toolpath(app: &LaserApp) -> Toolpath {
+    let mut path = Toolpath {
+        cuts: Vec::new(),
+        travels: Vec::new(),
+        moves: Vec::new(),
+    };
     let mut pos = (0.0_f64, 0.0_f64);
 
-    for layer in &app.project.layers {
-        if !app.project.layer_enabled(layer) || !app.project.layer_visible(layer) {
+    let lines = preview_job_lines(
+        &app.project,
+        app.project.machine.spindle_max,
+        app.grbl_laser_mode,
+    )
+    .unwrap_or_else(|e| {
+        log::error!("{}", e);
+        Vec::new()
+    });
+
+    for line in lines {
+        let parsed = parse_line(&line);
+        let Some(kind) = parsed.motion else {
+            continue;
+        };
+
+        let next = (parsed.x.unwrap_or(pos.0), parsed.y.unwrap_or(pos.1));
+        if next == pos {
             continue;
         }
 
-        let cmds = layer_commands(layer, app.project.machine.spindle_max).unwrap_or_default();
+        let travel = kind == MotionKind::Rapid;
+        let seg = ToolMove {
+            travel,
+            x0: pos.0,
+            y0: pos.1,
+            x1: next.0,
+            y1: next.1,
+        };
 
-        for cmd in cmds {
-            let parsed = parse_line(&cmd.raw);
-            if parsed.motion.is_none() {
-                continue;
-            }
-
-            let next = (parsed.x.unwrap_or(pos.0), parsed.y.unwrap_or(pos.1));
-
-            if parsed.motion == Some(MotionKind::Rapid) && next != pos {
-                travel.push((pos.0, pos.1, next.0, next.1));
-            }
-
-            pos = next;
+        if travel {
+            path.travels.push((seg.x0, seg.y0, seg.x1, seg.y1));
+        } else {
+            path.cuts.push((seg.x0, seg.y0, seg.x1, seg.y1));
         }
+
+        path.moves.push(seg);
+        pos = next;
     }
 
-    travel
+    path
 }
 
 fn rebuild_preview(app: &mut LaserApp) {
-    let mut lines: Vec<(f64, f64, f64, f64)> = Vec::new();
-
-    for layer in &app.project.layers {
-        if !app.project.layer_enabled(layer) || !app.project.layer_visible(layer) {
-            continue;
-        }
-        lines.extend(build_layer_segments(layer));
-    }
-
-    let travel = collect_travel_lines(app);
+    let path = collect_toolpath(app);
 
     let mut min_x = f64::INFINITY;
     let mut min_y = f64::INFINITY;
     let mut max_x = f64::NEG_INFINITY;
     let mut max_y = f64::NEG_INFINITY;
 
-    for (x0, y0, x1, y1) in lines.iter().chain(travel.iter()) {
+    for (x0, y0, x1, y1) in path.cuts.iter().chain(path.travels.iter()) {
         min_x = min_x.min(*x0).min(*x1);
         min_y = min_y.min(*y0).min(*y1);
         max_x = max_x.max(*x0).max(*x1);
@@ -258,22 +276,13 @@ fn rebuild_preview(app: &mut LaserApp) {
         None
     };
 
-    app.canvas.preview_window.lines = lines;
-    app.canvas.preview_window.travel_lines = travel;
+    app.canvas.preview_window.lines = path.cuts;
+    app.canvas.preview_window.travel_lines = path.travels;
+    app.canvas.preview_window.moves = path.moves;
     app.canvas.preview_window.bounds = bounds;
     app.canvas.preview_window.progress = 1.0;
     app.canvas.preview_window.revision = app.canvas.preview_window.revision.wrapping_add(1);
     app.canvas.preview_window.raster = Default::default();
-}
-
-fn build_layer_segments(layer: &Layer) -> Vec<(f64, f64, f64, f64)> {
-    let origin = placement(layer);
-
-    layer_segments(layer)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(x0, y0, x1, y1)| (x0 + origin.0, y0 + origin.1, x1 + origin.0, y1 + origin.1))
-        .collect()
 }
 
 fn fit_preview(pw: &mut crate::ui::panels::canvas::state::PreviewWindow, rect: Rect) {
@@ -696,7 +705,7 @@ fn export_preview(app: &LaserApp) {
     let mut f = match std::fs::File::create(&path) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("Export failed: {}", e);
+            log::error!("Export failed: {}", e);
             return;
         }
     };
@@ -705,28 +714,51 @@ fn export_preview(app: &LaserApp) {
     writeln!(f, "# timestamp: {}", timestamp).ok();
     writeln!(f, "# mode: {}", mode.label()).ok();
     writeln!(f, "#").ok();
-    writeln!(f, "# S: laser (G1), T: travel (G0)").ok();
+    writeln!(f, "# S: laser (G1), T: travel (G0), in machine order").ok();
     writeln!(f, "# format: op x0 y0 x1 y1").ok();
+
+    let start_block = MachineConfig::gcode_block(&app.project.machine.start_gcode);
+    let end_block = MachineConfig::gcode_block(&app.project.machine.end_gcode);
+
+    if !start_block.is_empty() {
+        writeln!(f, "#").ok();
+        writeln!(f, "# start gcode, runs before the layers:").ok();
+        for line in &start_block {
+            writeln!(f, "#   {}", line).ok();
+        }
+    }
+
+    if !end_block.is_empty() {
+        writeln!(f, "#").ok();
+        writeln!(f, "# end gcode, runs after the layers:").ok();
+        for line in &end_block {
+            writeln!(f, "#   {}", line).ok();
+        }
+    }
+
     writeln!(f, "#").ok();
 
     let mut laser_count = 0;
     let mut travel_count = 0;
 
-    if mode.shows_laser() {
-        for &(x0, y0, x1, y1) in &pw.lines {
-            writeln!(f, "S {:.4} {:.4} {:.4} {:.4}", x0, y0, x1, y1).ok();
+    for m in &pw.moves {
+        if m.travel {
+            if !mode.shows_travel() {
+                continue;
+            }
+            travel_count += 1;
+        } else {
+            if !mode.shows_laser() {
+                continue;
+            }
             laser_count += 1;
         }
+
+        let op = if m.travel { "T" } else { "S" };
+        writeln!(f, "{} {:.4} {:.4} {:.4} {:.4}", op, m.x0, m.y0, m.x1, m.y1).ok();
     }
 
-    if mode.shows_travel() {
-        for &(x0, y0, x1, y1) in &pw.travel_lines {
-            writeln!(f, "T {:.4} {:.4} {:.4} {:.4}", x0, y0, x1, y1).ok();
-            travel_count += 1;
-        }
-    }
-
-    eprintln!(
+    log::info!(
         "Exported {} laser + {} travel segments ({}) to {}",
         laser_count,
         travel_count,

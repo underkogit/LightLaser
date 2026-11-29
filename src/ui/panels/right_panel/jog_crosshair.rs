@@ -2,7 +2,7 @@
 
 use rust_i18n::t;
 
-use crate::comm::StreamerCommand;
+use crate::comm::{StreamerCommand, StreamerState};
 use crate::ui::LaserApp;
 
 /// Edge length of one jog button, and therefore of one cell of the crosshair grid.
@@ -30,7 +30,7 @@ impl LaserApp {
     ///
     /// The caller is expected to supply a centred, non-justified layout.
     pub(crate) fn ui_jog_crosshair(&mut self, ui: &mut egui::Ui) {
-        let connected = self.grbl_status.is_some();
+        let enabled = self.grbl_status.is_some() && self.streamer_state == StreamerState::Idle;
         let step = self.project.machine.jog_step;
         let feed = self.project.machine.jog_feed;
 
@@ -47,7 +47,7 @@ impl LaserApp {
 
             if ui
                 .add_enabled(
-                    connected,
+                    enabled,
                     egui::Button::new(egui_phosphor::regular::ARROW_UP).min_size(cell),
                 )
                 .on_hover_text(tip.clone())
@@ -67,7 +67,7 @@ impl LaserApp {
         ui.horizontal(|ui| {
             if ui
                 .add_enabled(
-                    connected,
+                    enabled,
                     egui::Button::new(egui_phosphor::regular::ARROW_LEFT).min_size(cell),
                 )
                 .on_hover_text(tip.clone())
@@ -84,7 +84,7 @@ impl LaserApp {
 
             if ui
                 .add_enabled(
-                    connected,
+                    enabled,
                     egui::Button::new(egui_phosphor::regular::ARROW_RIGHT).min_size(cell),
                 )
                 .on_hover_text(tip.clone())
@@ -104,7 +104,7 @@ impl LaserApp {
 
             if ui
                 .add_enabled(
-                    connected,
+                    enabled,
                     egui::Button::new(egui_phosphor::regular::ARROW_DOWN).min_size(cell),
                 )
                 .on_hover_text(tip)

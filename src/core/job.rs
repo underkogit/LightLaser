@@ -1,3 +1,4 @@
+use crate::core::config::MachineConfig;
 use crate::core::gcode::GcodeCommand;
 use crate::core::layer::{Layer, LayerSource, Project, Segment, layer_segments, placement};
 use crate::core::vector_gcode::export_vector_layer;
@@ -26,12 +27,32 @@ pub fn build_job(
     spindle_max: f64,
     laser_mode: Option<bool>,
 ) -> Result<(Vec<String>, Vec<LayerReport>), String> {
+    assemble_job(project, spindle_max, laser_mode, false)
+}
+
+/// Same line stream as [`build_job`], but restricted to the layers the canvas shows, so the
+/// preview and its export match what a job would actually send.
+pub fn preview_job_lines(
+    project: &Project,
+    spindle_max: f64,
+    laser_mode: Option<bool>,
+) -> Result<Vec<String>, String> {
+    assemble_job(project, spindle_max, laser_mode, true).map(|(lines, _)| lines)
+}
+
+fn assemble_job(
+    project: &Project,
+    spindle_max: f64,
+    laser_mode: Option<bool>,
+    visible_only: bool,
+) -> Result<(Vec<String>, Vec<LayerReport>), String> {
     let mut lines: Vec<String> = Vec::new();
     let mut reports: Vec<LayerReport> = Vec::new();
 
     lines.push("G21 ; mm".to_string());
     lines.push("G90 ; absolute".to_string());
     lines.push("G17 ; XY plane".to_string());
+    lines.extend(MachineConfig::gcode_block(&project.machine.start_gcode));
 
     for pass in 0..project.machine.passes.max(1) {
         if pass > 0 {
@@ -39,7 +60,7 @@ pub fn build_job(
         }
 
         for (i, layer) in project.layers.iter().enumerate() {
-            if !project.layer_enabled(layer) {
+            if !project.layer_enabled(layer) || (visible_only && !project.layer_visible(layer)) {
                 continue;
             }
 
@@ -61,6 +82,7 @@ pub fn build_job(
 
     lines.push("G0 X0 Y0 ; return home".to_string());
     lines.push("M5 ; laser off".to_string());
+    lines.extend(MachineConfig::gcode_block(&project.machine.end_gcode));
 
     if laser_mode == Some(false) {
         for line in &mut lines {
@@ -109,7 +131,6 @@ fn segment_commands(
     let mut cmds = Vec::new();
     cmds.push(make_cmd("G21".to_string()));
     cmds.push(make_cmd("G90".to_string()));
-    cmds.push(make_cmd(laser_on.clone()));
     cmds.push(make_cmd(format!("G1 F{:.0}", layer.params.feed_rate)));
 
     for pass in 0..layer.params.passes.max(1) {
@@ -117,19 +138,23 @@ fn segment_commands(
             cmds.push(make_cmd("; --- next pass ---".to_string()));
         }
 
+        let mut cut_end: Option<(f64, f64)> = None;
+
         for (x0, y0, x1, y1) in segments {
-            cmds.push(make_cmd("M5".to_string()));
-            cmds.push(make_cmd(format!(
-                "G0 X{:.4} Y{:.4}",
-                x0 + origin.0,
-                y0 + origin.1
-            )));
-            cmds.push(make_cmd(laser_on.clone()));
-            cmds.push(make_cmd(format!(
-                "G1 X{:.4} Y{:.4}",
-                x1 + origin.0,
-                y1 + origin.1
-            )));
+            let start = (x0 + origin.0, y0 + origin.1);
+            let end = (x1 + origin.0, y1 + origin.1);
+
+            let continues = cut_end
+                .is_some_and(|c| (c.0 - start.0).abs() <= 1e-6 && (c.1 - start.1).abs() <= 1e-6);
+
+            if !continues {
+                cmds.push(make_cmd("M5".to_string()));
+                cmds.push(make_cmd(format!("G0 X{:.4} Y{:.4}", start.0, start.1)));
+                cmds.push(make_cmd(laser_on.clone()));
+            }
+
+            cmds.push(make_cmd(format!("G1 X{:.4} Y{:.4}", end.0, end.1)));
+            cut_end = Some(end);
         }
     }
 
@@ -436,6 +461,80 @@ mod tests {
     }
 
     #[test]
+    fn laser_is_off_until_the_first_cut() {
+        let dir = temp_dir("laser-order");
+
+        let path = write_png(&dir, "solid.png", 8, 8, |_, _| 0);
+
+        let mut project = Project::new();
+        project.add_layer(image_layer(&path, [0.0, 0.0, 8.0, 8.0], 4.0));
+
+        let (lines, _) = build_job(&project, 1000.0, None).unwrap();
+
+        let off = lines.iter().position(|line| line == "M5").unwrap();
+        let on = lines
+            .iter()
+            .position(|line| line.starts_with("M4"))
+            .unwrap();
+        let cut = lines
+            .iter()
+            .position(|line| line.starts_with("G1 X"))
+            .unwrap();
+
+        assert!(off < on, "laser must be off before it is enabled: {:?}", lines);
+        assert!(on < cut, "laser must be enabled after the approach: {:?}", lines);
+    }
+
+    #[test]
+    fn raster_rows_alternate_cut_direction() {
+        let dir = temp_dir("serpentine");
+
+        let path = write_png(&dir, "solid.png", 8, 2, |_, _| 0);
+
+        let mut project = Project::new();
+        let mut layer = image_layer(&path, [0.0, 0.0, 8.0, 2.0], 4.0);
+        layer.params.pixels_per_mm = 4.0;
+        project.add_layer(layer);
+
+        let (lines, _) = build_job(&project, 1000.0, None).unwrap();
+
+        let cuts: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.starts_with("G1 X"))
+            .collect();
+
+        assert_eq!(cuts.len(), 8, "{:?}", cuts);
+        assert!(cuts[0].starts_with("G1 X8.0000"), "{:?}", cuts);
+        assert!(cuts[1].starts_with("G1 X0.0000"), "{:?}", cuts);
+        assert!(cuts[2].starts_with("G1 X8.0000"), "{:?}", cuts);
+    }
+
+    #[test]
+    fn contiguous_segments_share_one_laser_block() {
+        let dir = temp_dir("chain");
+        let path = dir.join("chain.nc");
+        std::fs::write(&path, "G21\nG90\nG0 X0 Y0\nG1 X1 Y0\nG1 X2 Y0\nG1 X3 Y0\n").unwrap();
+
+        let mut project = Project::new();
+        let mut layer = Layer::new(
+            "gcode".to_string(),
+            LayerSource::Gcode {
+                path: path.to_string_lossy().to_string(),
+            },
+        );
+        layer.set_bounds(0.0, 0.0, 3.0, 0.0);
+        project.add_layer(layer);
+
+        let (lines, _) = build_job(&project, 1000.0, None).unwrap();
+
+        let on = lines.iter().filter(|line| line.starts_with("M4")).count();
+        let cuts = lines.iter().filter(|line| line.starts_with("G1 X")).count();
+
+        assert_eq!(on, 1, "{:?}", lines);
+        assert_eq!(cuts, 3, "{:?}", lines);
+    }
+
+    #[test]
     fn laser_mode_off_uses_constant_power() {
         let dir = temp_dir("no-laser-mode");
 
@@ -582,5 +681,64 @@ mod tests {
                     .and_then(|value| value.parse::<f64>().ok())
             })
             .collect()
+    }
+
+    #[test]
+    fn start_and_end_gcode_wrap_the_job() {
+        let mut project = Project::new();
+        project.machine.start_gcode = "G28\n\n  G92 X0 Y0  ".to_string();
+        project.machine.end_gcode = "M2 ; done".to_string();
+
+        let (lines, _) = build_job(&project, 1000.0, None).unwrap();
+
+        assert_eq!(lines[0], "G21 ; mm");
+        assert_eq!(lines[3], "G28");
+        assert_eq!(lines[4], "G92 X0 Y0");
+        assert_eq!(lines[lines.len() - 1], "M2 ; done");
+        assert!(lines.iter().all(|line| !line.trim().is_empty()), "{:?}", lines);
+    }
+
+    #[test]
+    fn empty_start_and_end_gcode_leave_the_job_untouched() {
+        let project = Project::new();
+
+        let (lines, _) = build_job(&project, 1000.0, None).unwrap();
+
+        assert_eq!(lines, vec![
+            "G21 ; mm",
+            "G90 ; absolute",
+            "G17 ; XY plane",
+            "G0 X0 Y0 ; return home",
+            "M5 ; laser off",
+        ]);
+    }
+
+    #[test]
+    fn preview_lines_carry_the_start_and_end_gcode() {
+        let mut project = Project::new();
+        project.machine.start_gcode = "G28\nG0 X5 Y5".to_string();
+        project.machine.end_gcode = "M5\nG0 X0 Y0".to_string();
+
+        let lines = preview_job_lines(&project, 1000.0, None).unwrap();
+
+        assert_eq!(lines[3], "G28");
+        assert_eq!(lines[4], "G0 X5 Y5");
+        assert_eq!(lines[lines.len() - 1], "G0 X0 Y0");
+    }
+
+    #[test]
+    fn preview_lines_skip_layers_hidden_on_the_canvas() {
+        let dir = temp_dir("preview_hidden");
+        let path = write_png(&dir, "solid.png", 32, 32, |_, _| 0);
+
+        let mut project = Project::new();
+        project.add_layer(image_layer(&path, [0.0, 0.0, 8.0, 8.0], 4.0));
+        project.layers[0].is_visible = false;
+
+        let preview = preview_job_lines(&project, 1000.0, None).unwrap();
+        let (job, _) = build_job(&project, 1000.0, None).unwrap();
+
+        assert!(job.iter().any(|line| line.starts_with("G1 X")));
+        assert!(!preview.iter().any(|line| line.starts_with("G1 X")));
     }
 }
