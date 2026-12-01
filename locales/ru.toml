@@ -170,3 +170,4 @@
 "main.error.get_config_folder" = "Не удалось определить папку конфигурации"
 "main.error.create_config_folder" = "Не удалось создать папку конфигурации: %{e}"
 "ui.status_bar.mouse" = "Мышь"
+"ui.hint.text_input" = "Введите текст и нажмите Enter, Esc — отмена"

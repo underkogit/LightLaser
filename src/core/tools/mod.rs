@@ -11,7 +11,7 @@ pub use curve::CurveTool;
 pub use line::LineTool;
 pub use rect::RectTool;
 pub use select::SelectTool;
-pub use text_tool::TextTool;
+pub use text_tool::{DEFAULT_FONT_SIZE_MM, TextTool};
 pub use tool::{
     Tool, ToolCommit, ToolContext, ToolEvent, ToolKind, ToolModifiers, ToolPreview, ToolResponse,
 };

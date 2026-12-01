@@ -3,7 +3,8 @@ use std::path::Path;
 use crate::core::gcode::parse_gcode_file_segments;
 use crate::core::image::{
     RasterizeOptions, engrave_segments, load_image, parse_gerber_segments, rasterize,
-    rasterize_svg_into_box, svg_raster_box, svg_trace,
+    rasterize_svg_data_into_box, rasterize_svg_into_box, svg_raster_box, svg_trace, text_box_mm,
+    text_svg,
 };
 use crate::core::layer::{EngraveMode, Layer, LayerParams, LayerSource};
 use crate::core::mirror;
@@ -43,43 +44,29 @@ pub fn layer_segments(layer: &Layer) -> Result<Vec<Segment>, String> {
         LayerSource::Text {
             content,
             font_size_mm,
-        } => text_segments(content, *font_size_mm, layer),
+            font_family,
+        } => text_segments(content, *font_size_mm, font_family, layer),
     }
 }
 
-fn text_segments(content: &str, font_size_mm: f64, layer: &Layer) -> Result<Vec<Segment>, String> {
-    let font_w = content.len() as f64 * font_size_mm * 0.6;
-    let font_h = font_size_mm * 1.2;
-    let width_mm = font_w.max(1.0);
-    let height_mm = font_h.max(1.0);
-
-    let svg = format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{}mm" height="{}mm" viewBox="0 0 {} {}">
-  <rect x="0" y="0" width="{}" height="{}" fill="white"/>
-  <text x="0" y="{}" font-family="sans-serif" font-size="{}" fill="black">{}</text>
-</svg>"##,
-        width_mm,
-        height_mm,
-        width_mm,
-        height_mm,
-        width_mm,
-        height_mm,
-        font_size_mm * 0.9,
-        font_size_mm,
-        content
-    );
-
-    let tmp_dir = std::env::temp_dir().join("lightlaser-text");
-    let _ = std::fs::create_dir_all(&tmp_dir);
-    let tmp_path = tmp_dir.join(format!("text_{}.svg", layer.id));
-    std::fs::write(&tmp_path, &svg).map_err(|e| format!("write temp svg: {}", e))?;
+fn text_segments(
+    content: &str,
+    font_size_mm: f64,
+    font_family: &str,
+    layer: &Layer,
+) -> Result<Vec<Segment>, String> {
+    let (width_mm, height_mm) = text_box_mm(content, font_size_mm);
 
     let target_px = (layer.params.pixels_per_mm * width_mm)
         .round()
         .clamp(64.0, 4096.0) as u32;
     let (box_w, box_h) = svg_raster_box(width_mm, height_mm, target_px);
-    let image = rasterize_svg_into_box(&tmp_path, box_w, box_h)
-        .map_err(|e| format!("text raster: {}", e))?;
+    let image = rasterize_svg_data_into_box(
+        text_svg(content, font_size_mm, font_family).as_bytes(),
+        box_w,
+        box_h,
+    )
+    .map_err(|e| format!("text raster: {}", e))?;
     let image = mirror::flip_image(image, layer.mirror_x, layer.mirror_y);
     let raster = rasterize(&image, raster_options(layer), Some(width_mm));
     Ok(raster_segments(&raster, layer))
@@ -465,5 +452,86 @@ mod tests {
         let flipped = layer_segments(&mirrored).unwrap();
 
         assert!(close(bounds_of(&flipped), plain_bounds), "{:?}", bounds_of(&flipped));
+    }
+
+    fn text_layer(content: &str, font_size_mm: f64) -> Layer {
+        let mut layer = Layer::new(
+            "text".to_string(),
+            LayerSource::Text {
+                content: content.to_string(),
+                font_size_mm,
+                font_family: crate::core::fonts::DEFAULT_FONT_FAMILY.to_string(),
+            },
+        );
+        let (width_mm, height_mm) = text_box_mm(content, font_size_mm);
+        layer.set_bounds(0.0, 0.0, width_mm, height_mm);
+        layer.params.pixels_per_mm = 8.0;
+        layer
+    }
+
+    #[test]
+    fn a_text_layer_is_rasterized_into_cut_lines() {
+        let layer = text_layer("Text", 10.0);
+
+        let segments = layer_segments(&layer).unwrap();
+        let (min_x, min_y, max_x, max_y) = bounds_of(&segments);
+
+        assert!(segments.len() > 5, "{} segments", segments.len());
+        assert!(max_x > min_x && max_y > min_y, "{:?}", (min_x, min_y, max_x, max_y));
+        assert!(max_x <= 24.5, "the box of 'Text' at 10 mm is 24 mm wide, got {}", max_x);
+    }
+
+    #[test]
+    fn a_chosen_system_font_is_rendered_by_its_family_name() {
+        let family = crate::core::fonts::system_families()[0].clone();
+        let mut layer = text_layer("H", 10.0);
+        layer.set_text("H".to_string(), 10.0, family);
+
+        assert_eq!(
+            layer.text_font_family(),
+            Some(crate::core::fonts::system_families()[0].as_str())
+        );
+        assert!(!layer_segments(&layer).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_text_layer_with_an_unknown_font_still_engraves() {
+        let mut layer = text_layer("Text", 10.0);
+        layer.set_text("Text".to_string(), 10.0, "No Such Font 42".to_string());
+
+        assert!(layer_segments(&layer).unwrap().len() > 5);
+    }
+
+    #[test]
+    fn cyrillic_text_uses_its_character_count_for_the_box() {
+        let layer = text_layer("ЫЫ", 10.0);
+
+        let (min_x, _, max_x, _) = bounds_of(&layer_segments(&layer).unwrap());
+
+        assert!(max_x - min_x <= 12.5, "got {} mm for two characters", max_x - min_x);
+    }
+
+    #[test]
+    fn an_empty_text_layer_has_nothing_to_engrave() {
+        let layer = text_layer("", 10.0);
+
+        assert!(layer_segments(&layer).unwrap().is_empty());
+    }
+
+    #[test]
+    fn set_text_keeps_the_corner_it_was_placed_at() {
+        let mut layer = text_layer("A", 10.0);
+        layer.translate(5.0, 7.0);
+
+        layer.set_text(
+            "AAA".to_string(),
+            20.0,
+            crate::core::fonts::DEFAULT_FONT_FAMILY.to_string(),
+        );
+
+        let (min_x, min_y, max_x, max_y) = layer.bounds().unwrap();
+        assert_eq!((min_x, min_y), (5.0, 7.0));
+        assert_eq!(max_x - min_x, 36.0);
+        assert_eq!(max_y - min_y, 24.0);
     }
 }

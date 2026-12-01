@@ -831,6 +831,42 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_font_family_survives_serialization() {
+        let source = LayerSource::Text {
+            content: "Text".to_string(),
+            font_size_mm: 10.0,
+            font_family: "Consolas".to_string(),
+        };
+
+        let value = toml::Value::try_from(&source).unwrap();
+        let restored: LayerSource = value.try_into().unwrap();
+
+        assert_eq!(restored, source);
+    }
+
+    #[test]
+    fn a_text_layer_saved_before_fonts_were_selectable_gets_the_default_family() {
+        let source = LayerSource::Text {
+            content: "Text".to_string(),
+            font_size_mm: 10.0,
+            font_family: "Consolas".to_string(),
+        };
+        let mut value = toml::Value::try_from(&source).unwrap();
+
+        value["Text"].as_table_mut().unwrap().remove("font_family");
+        let restored: LayerSource = value.try_into().unwrap();
+
+        assert_eq!(
+            restored,
+            LayerSource::Text {
+                content: "Text".to_string(),
+                font_size_mm: 10.0,
+                font_family: crate::core::fonts::DEFAULT_FONT_FAMILY.to_string(),
+            }
+        );
+    }
+
+    #[test]
     fn groups_survive_serialization() {
         let mut project = Project::new();
         project.add_layer(layer("a"));

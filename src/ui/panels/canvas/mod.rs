@@ -5,6 +5,8 @@ pub(crate) mod state;
 
 pub use state::CanvasState;
 
+use rust_i18n::t;
+
 use crate::ui::LaserApp;
 
 impl LaserApp {
@@ -93,49 +95,72 @@ impl LaserApp {
             has_selection = true;
         }
 
-        // Text editing overlay for text layers
-        if self.canvas.editing_text.is_some() {
-            let (edit_idx, new_content_owned, finish) = {
-                let (idx, content) = self.canvas.editing_text.as_mut().unwrap();
-                let layer = self.project.layers.get(*idx);
-                let mut finish = false;
-                if let Some(layer) = layer {
-                    if let Some(b) = layer.bounds {
-                        let pos = transform.to_screen(b[0], b[3]);
-                        let w = transform.scale * (b[2] - b[0]) as f32;
-                        let h = transform.scale * (b[3] - b[1]) as f32;
+        // Text input field, opened by the text tool and by double-clicking a text layer.
+        let mut text_entered: Option<(usize, String)> = None;
+        let mut text_dropped: Option<usize> = None;
+        let mut text_aborted = false;
 
-                        egui::Area::new(egui::Id::new("canvas_text_edit"))
-                            .fixed_pos(pos - egui::vec2(0.0, h))
-                            .show(ui.ctx(), |ui| {
-                                ui.style_mut().spacing.item_spacing = egui::vec2(0.0, 0.0);
-                                let resp = ui.add_sized(
-                                    egui::vec2(w.max(80.0), h.max(30.0)),
-                                    egui::TextEdit::multiline(content)
-                                        .desired_rows(2)
-                                        .font(egui::TextStyle::Body),
-                                );
-                                if resp.lost_focus() {
-                                    finish = true;
-                                }
+        if let Some(edit) = self.canvas.editing_text.as_mut() {
+            let idx = edit.layer;
+            let bounds = self.project.layers.get(idx).and_then(|l| l.bounds());
+            let anchor = edit.anchor.or(bounds.map(|b| (b.0, b.3)));
+
+            if let Some((ax, ay)) = anchor {
+                let corner = transform.to_screen(ax, ay);
+                let height = 26.0;
+                let width = bounds
+                    .map(|b| transform.scale * (b.2 - b.0) as f32)
+                    .unwrap_or(0.0)
+                    .max(160.0);
+
+                egui::Area::new(egui::Id::new("canvas_text_edit"))
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(corner - egui::vec2(0.0, height + 4.0))
+                    .show(ui.ctx(), |ui| {
+                        ui.style_mut().spacing.item_spacing = egui::vec2(0.0, 0.0);
+
+                        let resp = ui.add_sized(
+                            egui::vec2(width, height),
+                            egui::TextEdit::singleline(&mut edit.content)
+                                .hint_text(t!("ui.hint.text_input").to_string())
+                                .font(egui::TextStyle::Body),
+                        );
+
+                        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        let clicked_away = edit.armed
+                            && ui.input(|i| i.pointer.primary_pressed())
+                            && ui.input(|i| {
+                                i.pointer
+                                    .interact_pos()
+                                    .is_some_and(|pos| !resp.rect.contains(pos))
                             });
-                    }
-                }
-                (*idx, content.clone(), finish)
-            };
 
-            if finish {
-                self.push_history();
-                if let Some(l) = self.project.layers.get_mut(edit_idx) {
-                    let font_size = l.text_font_size().unwrap_or(10.0);
-                    l.set_text(new_content_owned, font_size);
-                    if l.name == "Text" || l.name.starts_with("Text ") {
-                        let base = if l.text_content().map_or(true, |c| c.is_empty()) { "Text".into() } else { l.text_content().unwrap().to_string() };
-                        l.name = base;
-                    }
-                }
-                self.canvas.editing_text = None;
+                        edit.armed = true;
+
+                        if escape {
+                            text_dropped = Some(idx);
+                        } else if enter || clicked_away {
+                            text_entered = Some((idx, edit.content.clone()));
+                        } else if !resp.has_focus() {
+                            resp.request_focus();
+                        }
+                    });
+            } else {
+                // The layer is gone or has no box to sit on; leaving text mode is better than
+                // keeping the canvas locked in it.
+                text_aborted = true;
             }
+        }
+
+        if let Some((idx, content)) = text_entered {
+            self.canvas.editing_text = None;
+            self.commit_text(idx, content);
+        } else if let Some(idx) = text_dropped {
+            self.canvas.editing_text = None;
+            self.commit_text(idx, String::new());
+        } else if text_aborted {
+            self.canvas.editing_text = None;
         }
 
         response.context_menu(|ui| {
@@ -319,4 +344,254 @@ impl LaserApp {
 
         bb
     }
+
+    /// Stores what was typed for a text layer. A text that came out empty would engrave
+    /// nothing, so its layer is dropped instead of being kept around.
+    pub(crate) fn commit_text(&mut self, index: usize, content: String) {
+        let Some((replaces_older_text, font_size, font_family)) =
+            self.project.layers.get(index).map(|layer| {
+                (
+                    layer.text_content().is_some_and(|text| !text.is_empty()),
+                    layer
+                        .text_font_size()
+                        .unwrap_or(crate::core::tools::DEFAULT_FONT_SIZE_MM),
+                    layer
+                        .text_font_family()
+                        .unwrap_or(crate::core::fonts::DEFAULT_FONT_FAMILY)
+                        .to_string(),
+                )
+            })
+        else {
+            return;
+        };
+
+        // A text that was just placed is covered by the undo step of its placement, so only
+        // replacing a text that was already there needs an undo step of its own.
+        if replaces_older_text {
+            self.push_history();
+        }
+
+        if content.trim().is_empty() {
+            self.project.remove_layer(index);
+            self.ui_state.selection.clear();
+            return;
+        }
+
+        let name = text_layer_name(&content);
+
+        if let Some(layer) = self.project.layers.get_mut(index) {
+            layer.set_text(content, font_size, font_family);
+            layer.name = name;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::tools::ToolKind;
+    use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, vec2};
+
+    struct Harness {
+        ctx: egui::Context,
+        app: LaserApp,
+    }
+
+    impl Harness {
+        fn new() -> Self {
+            let mut app = LaserApp::for_test();
+            app.tools.set(ToolKind::Text);
+
+            let mut harness = Self {
+                ctx: egui::Context::default(),
+                app,
+            };
+            harness.frame(Vec::new());
+            harness
+        }
+
+        fn frame(&mut self, events: Vec<Event>) {
+            let input = RawInput {
+                events,
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                ..Default::default()
+            };
+            let app = &mut self.app;
+
+            let mut output = self.ctx.run_ui(input, |ui| app.ui_canvas(ui));
+            output.textures_delta.clear();
+        }
+
+        fn click_pos(&self) -> Pos2 {
+            self.app.canvas.rect.center()
+        }
+
+        fn press_at(&mut self, pos: Pos2) {
+            self.frame(vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+        }
+
+        fn release_at(&mut self, pos: Pos2) {
+            self.frame(vec![Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+
+        fn press(&mut self) {
+            let pos = self.click_pos();
+            self.press_at(pos);
+        }
+
+        fn release(&mut self) {
+            let pos = self.click_pos();
+            self.release_at(pos);
+        }
+
+        fn click(&mut self) {
+            self.press();
+            self.release();
+        }
+
+        fn type_text(&mut self, text: &str) {
+            self.frame(vec![Event::Text(text.to_string())]);
+        }
+
+        fn press_key(&mut self, key: egui::Key) {
+            self.frame(vec![Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }]);
+        }
+
+        fn editing(&self) -> Option<&str> {
+            self.app.canvas.editing_text.as_ref().map(|e| e.content.as_str())
+        }
+
+        fn layer_text(&self, index: usize) -> Option<&str> {
+            self.app.project.layers[index].text_content()
+        }
+    }
+
+    #[test]
+    fn the_text_field_outlives_the_click_that_opened_it() {
+        let mut harness = Harness::new();
+
+        harness.press();
+        assert!(
+            harness.app.canvas.editing_text.is_some(),
+            "the press has to open the field"
+        );
+
+        harness.frame(Vec::new());
+        harness.release();
+        harness.frame(Vec::new());
+
+        assert!(
+            harness.app.canvas.editing_text.is_some(),
+            "the field has to stay open after the button is released (layers={})",
+            harness.app.project.layers.len()
+        );
+        assert_eq!(harness.app.project.layers.len(), 1);
+    }
+
+    #[test]
+    fn the_field_keeps_typing_after_the_button_is_released() {
+        let mut harness = Harness::new();
+
+        harness.click();
+        harness.type_text("Laser");
+
+        assert_eq!(harness.editing(), Some("Laser"));
+        assert_eq!(harness.app.project.layers.len(), 1);
+    }
+
+    #[test]
+    fn enter_writes_what_was_typed_into_the_layer() {
+        let mut harness = Harness::new();
+
+        harness.click();
+        harness.type_text("Laser");
+        harness.press_key(egui::Key::Enter);
+
+        assert!(harness.app.canvas.editing_text.is_none());
+        assert_eq!(harness.layer_text(0), Some("Laser"));
+        assert_eq!(harness.app.project.layers[0].name, "Laser");
+    }
+
+    #[test]
+    fn escape_drops_a_fresh_text_without_leaving_its_layer() {
+        let mut harness = Harness::new();
+
+        harness.click();
+        harness.type_text("Laser");
+        harness.press_key(egui::Key::Escape);
+
+        assert!(harness.app.canvas.editing_text.is_none());
+        assert!(harness.app.project.layers.is_empty());
+    }
+
+    #[test]
+    fn pressing_outside_the_field_commits_what_was_typed() {
+        let mut harness = Harness::new();
+
+        harness.click();
+        harness.type_text("Laser");
+        harness.press_at(harness.click_pos() + vec2(240.0, 170.0));
+
+        assert!(harness.app.canvas.editing_text.is_none());
+        assert_eq!(harness.app.project.layers.len(), 1);
+        assert_eq!(harness.layer_text(0), Some("Laser"));
+    }
+
+    #[test]
+    fn a_click_on_the_field_itself_keeps_it_open() {
+        let mut harness = Harness::new();
+
+        harness.click();
+        harness.type_text("Laser");
+
+        let box_of_layer = harness.app.project.layers[0].bounds().unwrap();
+        let transform = crate::ui::CanvasTransform::new(
+            harness.app.canvas.rect,
+            harness.app.canvas.zoom,
+            harness.app.canvas.offset,
+        );
+        let field = transform.to_screen(box_of_layer.0, box_of_layer.3) + vec2(20.0, -15.0);
+
+        harness.press_at(field);
+        harness.release_at(field);
+
+        assert_eq!(harness.editing(), Some("Laser"));
+        assert_eq!(harness.app.project.layers.len(), 1);
+    }
+}
+
+/// Layer name of a text: its first line, short enough to fit the layer list.
+fn text_layer_name(content: &str) -> String {
+    const MAX_CHARS: usize = 24;
+
+    let first_line = content.lines().next().unwrap_or("").trim();
+    let mut name: String = first_line.chars().take(MAX_CHARS).collect();
+
+    if first_line.chars().count() > MAX_CHARS {
+        name.push('…');
+    }
+    if name.is_empty() {
+        name = "Text".to_string();
+    }
+
+    name
 }

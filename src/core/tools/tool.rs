@@ -74,10 +74,12 @@ pub enum ToolResponse {
 #[derive(Debug, Clone)]
 pub enum ToolCommit {
     Path(VectorPath),
+    /// A text is dropped on the canvas; its content is typed in the input field that opens
+    /// for it, so only the anchor, the font size and the font family are known here.
     TextAt {
         position: CurvePoint,
-        content: String,
         font_size_mm: f64,
+        font_family: String,
     },
 }
 

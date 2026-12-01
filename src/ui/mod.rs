@@ -112,6 +112,41 @@ impl LaserApp {
         self.history.push(&self.project);
     }
 
+    /// An app with nothing loaded, for tests that exercise canvas state without a window.
+    #[cfg(test)]
+    pub(crate) fn for_test() -> Self {
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
+
+        Self {
+            project: Project::new(),
+            current_project_path: None,
+            canvas: CanvasState::default(),
+            ui_state: UiState::default(),
+            status_bar: StatusBar::default(),
+            tools: ToolsState::default(),
+            history: History::default(),
+            right_panel_state: RightPanelState::default(),
+            streamer: Streamer::spawn(events_tx.clone()),
+            grbl_status: None,
+            grbl_laser_mode: None,
+            streamer_state: StreamerState::Idle,
+            events_rx,
+            events_tx,
+            job_progress: (0, 0),
+            log_buffer: Arc::new(Mutex::new(VecDeque::new())),
+            app_config: AppConfig::default(),
+            config_folder: std::env::temp_dir(),
+            connection_dialog_open: false,
+            export_dialog_open: false,
+            start_end_gcode_open: false,
+            settings_open: false,
+            settings_tab: SettingsTab::default(),
+            console_open: false,
+            window_centered: false,
+            clipboard: None,
+        }
+    }
+
     pub(crate) fn undo(&mut self) {
         if let Some(prev) = self.history.undo(&self.project) {
             self.project = prev;

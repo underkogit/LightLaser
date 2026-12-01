@@ -1,6 +1,8 @@
 use egui::{Color32, Painter, Pos2, Rect, Stroke};
 
-use crate::core::image::{rasterize_svg_into_box, svg_raster_box};
+use crate::core::image::{
+    rasterize_svg_data_into_box, rasterize_svg_into_box, svg_raster_box, text_svg,
+};
 use crate::core::layer::{Layer, LayerSource, placement};
 use crate::core::vector::VectorPath;
 use crate::ui::selection::HandleKind;
@@ -481,6 +483,11 @@ fn draw_layer(
         return;
     }
 
+    // A text that is still being typed has nothing to show yet.
+    if layer.text_content().is_some_and(|text| text.is_empty()) {
+        return;
+    }
+
     let (min_x, min_y, max_x, max_y) = match layer.bounds() {
         Some(b) => b,
         None => return,
@@ -500,7 +507,11 @@ fn draw_layer(
         LayerSource::Text {
             content,
             font_size_mm,
-        } => Some(("txt", format!("{}:{}", font_size_mm, content))),
+            font_family,
+        } => Some((
+            "txt",
+            format!("{}:{}:{}", font_size_mm, font_family, content),
+        )),
         _ => None,
     };
 
@@ -508,7 +519,7 @@ fn draw_layer(
         let cache_key = format!("{}::{}", kind, path_str);
 
         let texture = texture_cache.entry(cache_key).or_insert_with(|| {
-            let color_image = load_layer_texture(&kind, &path_str, (min_x, min_y, max_x, max_y));
+            let color_image = load_layer_texture(layer, (min_x, min_y, max_x, max_y));
 
             ui.ctx().load_texture(
                 format!("layer_tex_{}", layer.name),
@@ -669,7 +680,7 @@ fn draw_vector_layer(
     }
 }
 
-fn load_layer_texture(kind: &str, path: &str, bounds: (f64, f64, f64, f64)) -> egui::ColorImage {
+fn load_layer_texture(layer: &Layer, bounds: (f64, f64, f64, f64)) -> egui::ColorImage {
     let (min_x, min_y, max_x, max_y) = bounds;
     let width_mm = (max_x - min_x).max(1.0);
     let height_mm = (max_y - min_y).max(1.0);
@@ -678,30 +689,36 @@ fn load_layer_texture(kind: &str, path: &str, bounds: (f64, f64, f64, f64)) -> e
     let target_w = 1024u32;
     let target_h = ((target_w as f64) * aspect).round().clamp(1.0, 4096.0) as u32;
 
-    if kind == "txt" {
+    if let LayerSource::Text {
+        content,
+        font_size_mm,
+        font_family,
+    } = &layer.source
+    {
+        // The box carries the layer's aspect ratio, so drawing this texture into the layer's
+        // bounds cannot stretch the glyphs.
         let (box_w, box_h) = svg_raster_box(width_mm, height_mm, target_w);
-        let svg = make_text_svg(path, width_mm, height_mm);
-        let tmp_dir = std::env::temp_dir().join("lightlaser-text-tex");
-        let _ = std::fs::create_dir_all(&tmp_dir);
-        let tmp_path = tmp_dir.join(format!("_{}.svg", path.replace(':', "_")));
-        let _ = std::fs::write(&tmp_path, &svg);
-        match rasterize_svg_into_box(&tmp_path, box_w, box_h) {
+        let svg = text_svg(content, *font_size_mm, font_family);
+
+        return match rasterize_svg_data_into_box(svg.as_bytes(), box_w, box_h) {
             Ok(image) => {
                 let rgba = image.to_rgba8();
                 let (w, h) = rgba.dimensions();
-                return egui::ColorImage::from_rgba_unmultiplied(
-                    [w as usize, h as usize],
-                    rgba.as_raw(),
-                );
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], rgba.as_raw())
             }
             Err(e) => {
                 log::warn!("text texture failed: {}", e);
-                return egui::ColorImage::filled([1, 1], Color32::TRANSPARENT);
+                egui::ColorImage::filled([1, 1], Color32::TRANSPARENT)
             }
-        }
+        };
     }
 
-    if kind == "svg" {
+    let path = match &layer.source {
+        LayerSource::Svg { path } | LayerSource::Image { path } => path.as_str(),
+        _ => return egui::ColorImage::filled([1, 1], Color32::TRANSPARENT),
+    };
+
+    if matches!(layer.source, LayerSource::Svg { .. }) {
         // The box carries the layer's aspect ratio, so drawing this texture into the layer's
         // bounds cannot stretch the drawing.
         let (box_w, box_h) = svg_raster_box(width_mm, height_mm, target_w);
@@ -733,29 +750,4 @@ fn load_layer_texture(kind: &str, path: &str, bounds: (f64, f64, f64, f64)) -> e
     } else {
         egui::ColorImage::filled([1, 1], Color32::TRANSPARENT)
     }
-}
-
-fn make_text_svg(id: &str, width_mm: f64, height_mm: f64) -> String {
-    let content = id
-        .split_once(':')
-        .map(|(_, rest)| rest)
-        .unwrap_or("")
-        .chars()
-        .filter(|c| !c.is_control())
-        .collect::<String>();
-    format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{}mm" height="{}mm" viewBox="0 0 {} {}">
-  <rect x="0" y="0" width="{}" height="{}" fill="white"/>
-  <text x="0" y="{}" font-family="sans-serif" font-size="{}" fill="black">{}</text>
-</svg>"##,
-        width_mm,
-        height_mm,
-        width_mm,
-        height_mm,
-        width_mm,
-        height_mm,
-        height_mm * 0.8,
-        height_mm * 0.8,
-        content,
-    )
 }

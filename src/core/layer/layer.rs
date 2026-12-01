@@ -23,7 +23,12 @@ pub enum LayerSource {
     Gcode { path: String },
     Gerber { path: String },
     Vector,
-    Text { content: String, font_size_mm: f64 },
+    Text {
+        content: String,
+        font_size_mm: f64,
+        #[serde(default = "crate::core::fonts::default_family")]
+        font_family: String,
+    },
 }
 
 impl LayerSource {
@@ -235,27 +240,29 @@ impl Layer {
         }
     }
 
-    pub fn set_text(&mut self, content: String, font_size_mm: f64) {
-        let mut old_content = String::new();
-        let mut old_size = font_size_mm;
-        if let LayerSource::Text { content: c, font_size_mm: s } = &self.source {
-            old_content = c.clone();
-            old_size = *s;
+    pub fn text_font_family(&self) -> Option<&str> {
+        if let LayerSource::Text { font_family, .. } = &self.source {
+            Some(font_family.as_str())
+        } else {
+            None
         }
-        let font_w = font_size_mm * content.len() as f64 * 0.6;
-        let font_h = font_size_mm * 1.2;
+    }
+
+    /// Replaces the text of the layer and resizes its box, keeping the bottom left corner
+    /// where the text was placed.
+    pub fn set_text(&mut self, content: String, font_size_mm: f64, font_family: String) {
+        let (width_mm, height_mm) = crate::core::image::text_box_mm(&content, font_size_mm);
+
         if let Some(b) = self.bounds.as_mut() {
-            let w = b[2] - b[0];
-            let h = b[3] - b[1];
-            let (old_w, old_h) = (old_size * old_content.len() as f64 * 0.6, old_size * 1.2);
-            let dx = if old_w > 0.0 { (w - old_w) * 0.5 } else { 0.0 };
-            let dy = if old_h > 0.0 { (h - old_h) * 0.5 } else { 0.0 };
-            b[0] -= dx;
-            b[1] -= dy;
-            b[2] = b[0] + font_w;
-            b[3] = b[1] + font_h;
+            b[2] = b[0] + width_mm;
+            b[3] = b[1] + height_mm;
         }
-        self.source = LayerSource::Text { content, font_size_mm };
+
+        self.source = LayerSource::Text {
+            content,
+            font_size_mm,
+            font_family,
+        };
     }
 
     pub fn recompute_bounds(&mut self) {

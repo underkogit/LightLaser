@@ -1,5 +1,6 @@
 use egui::{CursorIcon, Response, Vec2};
 
+use crate::core::image::text_box_mm;
 use crate::core::layer::{Layer, LayerSource, Project, VectorShape};
 use crate::core::tools::{
     ToolCommit, ToolContext, ToolEvent, ToolKind, ToolModifiers, ToolResponse,
@@ -10,7 +11,7 @@ use crate::ui::{
     selection::{self, HandleKind},
 };
 
-use super::state::{DragMode, LayerDragState};
+use super::state::{DragMode, LayerDragState, TextEdit};
 
 pub fn handle_interaction(
     app: &mut LaserApp,
@@ -33,6 +34,16 @@ pub fn handle_interaction(
         let zoom_factor = 1.0 + scroll * 0.001;
         let cursor_rel = pos - transform.rect.center();
         app.zoom_on_position(zoom_factor, cursor_rel);
+    }
+
+    if app.canvas.editing_text.is_some() {
+        if ui.input(|i| i.pointer.middle_down())
+            && response.dragged_by(egui::PointerButton::Middle)
+        {
+            app.canvas.offset += response.drag_delta();
+        }
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+        return;
     }
 
     let modifiers = ui.input(|i| ToolModifiers {
@@ -109,11 +120,18 @@ fn handle_select_input(
     // Double-click on a text layer to start editing
     if response.double_clicked_by(egui::PointerButton::Primary) {
         if let Some(li) = app.canvas.hovered_layer {
-            if matches!(app.project.layers.get(li).map(|l| &l.source), Some(LayerSource::Text { .. })) {
-                if let Some(layer) = app.project.layers.get(li) {
-                    let content = layer.text_content().unwrap_or("").to_string();
-                    app.canvas.editing_text = Some((li, content));
-                }
+            if let Some(content) = app
+                .project
+                .layers
+                .get(li)
+                .and_then(|layer| layer.text_content())
+            {
+                app.canvas.editing_text = Some(TextEdit {
+                    layer: li,
+                    content: content.to_string(),
+                    anchor: None,
+                    armed: false,
+                });
             }
         }
     }
@@ -641,7 +659,8 @@ fn handle_tool_input(
 
 fn apply_commits(app: &mut LaserApp, commits: Vec<ToolCommit>) {
     let mut shapes: Vec<VectorShape> = Vec::new();
-    let mut text_layer: Option<(CurvePoint, String, f64)> = None;
+    let mut text_layer: Option<(CurvePoint, f64, String)> = None;
+
     for c in commits {
         match c {
             ToolCommit::Path(p) => {
@@ -656,31 +675,40 @@ fn apply_commits(app: &mut LaserApp, commits: Vec<ToolCommit>) {
             }
             ToolCommit::TextAt {
                 position,
-                content,
                 font_size_mm,
+                font_family,
             } => {
-                text_layer = Some((position, content, font_size_mm));
+                text_layer = Some((position, font_size_mm, font_family));
             }
         }
     }
 
-    if let Some((pos, content, font_size)) = text_layer {
+    if let Some((pos, font_size, font_family)) = text_layer {
         app.push_history();
-        let font_w = font_size * content.len() as f64 * 0.6;
-        let font_h = font_size * 1.2;
+
         let mut layer = Layer::new(
-            if content.is_empty() { "Text".into() } else { content.clone() },
+            "Text".into(),
             LayerSource::Text {
-                content,
+                content: String::new(),
                 font_size_mm: font_size,
+                font_family,
             },
         );
-        layer.set_bounds(pos.x, pos.y, pos.x + font_w, pos.y + font_h);
+        let (width_mm, height_mm) = text_box_mm("", font_size);
+        layer.set_bounds(pos.x, pos.y, pos.x + width_mm, pos.y + height_mm);
+
         let new_idx = app.project.add_layer(layer);
         app.ui_state.selection.set_single_layer(new_idx);
         app.ui_state.selection.shape = None;
         app.ui_state.selection.node = None;
         app.ui_state.selection.handle = None;
+
+        app.canvas.editing_text = Some(TextEdit {
+            layer: new_idx,
+            content: String::new(),
+            anchor: Some((pos.x, pos.y)),
+            armed: false,
+        });
         return;
     }
 
@@ -734,4 +762,86 @@ fn hit_test_layers(project: &Project, p: CurvePoint) -> Option<usize> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::tools::DEFAULT_FONT_SIZE_MM;
+
+    fn place_text(app: &mut LaserApp) -> usize {
+        apply_commits(
+            app,
+            vec![ToolCommit::TextAt {
+                position: CurvePoint::new(12.0, 34.0),
+                font_size_mm: DEFAULT_FONT_SIZE_MM,
+                font_family: crate::core::fonts::DEFAULT_FONT_FAMILY.to_string(),
+            }],
+        );
+
+        app.canvas.editing_text.as_ref().unwrap().layer
+    }
+
+    #[test]
+    fn placing_a_text_opens_its_input_field() {
+        let mut app = LaserApp::for_test();
+
+        let index = place_text(&mut app);
+        let layer = &app.project.layers[index];
+
+        assert!(layer.text_content().is_some_and(|text| text.is_empty()));
+        assert_eq!(app.ui_state.selection.layer, Some(index));
+        assert_eq!(app.canvas.editing_text.as_ref().unwrap().anchor, Some((12.0, 34.0)));
+    }
+
+    #[test]
+    fn what_was_typed_becomes_the_text_and_the_layer_name() {
+        let mut app = LaserApp::for_test();
+        let index = place_text(&mut app);
+
+        app.commit_text(index, "Laser".to_string());
+        app.canvas.editing_text = None;
+
+        let layer = &app.project.layers[index];
+        assert_eq!(layer.text_content(), Some("Laser"));
+        assert_eq!(layer.name, "Laser");
+
+        let (min_x, min_y, max_x, max_y) = layer.bounds().unwrap();
+        assert_eq!((min_x, min_y), (12.0, 34.0));
+        assert!(max_x > min_x && max_y > min_y);
+        assert!(!crate::core::layer::layer_segments(layer).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_text_left_empty_takes_its_layer_with_it() {
+        let mut app = LaserApp::for_test();
+        let index = place_text(&mut app);
+
+        app.commit_text(index, "   ".to_string());
+
+        assert!(app.project.layers.is_empty());
+    }
+
+    #[test]
+    fn undoing_a_fresh_text_leaves_no_empty_layer_behind() {
+        let mut app = LaserApp::for_test();
+        let index = place_text(&mut app);
+        app.commit_text(index, "Laser".to_string());
+
+        app.undo();
+
+        assert!(app.project.layers.is_empty());
+    }
+
+    #[test]
+    fn undoing_a_retyped_text_brings_the_old_one_back() {
+        let mut app = LaserApp::for_test();
+        let index = place_text(&mut app);
+        app.commit_text(index, "one".to_string());
+
+        app.commit_text(index, "two".to_string());
+        app.undo();
+
+        assert_eq!(app.project.layers[0].text_content(), Some("one"));
+    }
 }

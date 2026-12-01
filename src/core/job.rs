@@ -328,6 +328,7 @@ fn make_cmd(raw: String) -> GcodeCommand {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::core::image::text_box_mm;
     use crate::core::layer::LayerSource;
     use image::GrayImage;
     use std::path::{Path, PathBuf};
@@ -724,6 +725,30 @@ mod tests {
         assert_eq!(lines[3], "G28");
         assert_eq!(lines[4], "G0 X5 Y5");
         assert_eq!(lines[lines.len() - 1], "G0 X0 Y0");
+    }
+
+    #[test]
+    fn a_text_layer_is_cut_and_shown_in_the_preview() {
+        let mut project = Project::new();
+        let mut layer = Layer::new(
+            "Text".to_string(),
+            LayerSource::Text {
+                content: "Text".to_string(),
+                font_size_mm: 10.0,
+                font_family: crate::core::fonts::DEFAULT_FONT_FAMILY.to_string(),
+            },
+        );
+        let (width_mm, height_mm) = text_box_mm("Text", 10.0);
+        layer.set_bounds(5.0, 5.0, 5.0 + width_mm, 5.0 + height_mm);
+        project.add_layer(layer);
+
+        let (job, reports) = build_job(&project, 1000.0, None).unwrap();
+        let preview = preview_job_lines(&project, 1000.0, None).unwrap();
+
+        assert!(reports[0].moves > 0, "{:?}", reports[0]);
+        assert!(!reports[0].is_silent(), "{:?}", reports[0]);
+        assert!(job.iter().any(|line| line.starts_with("G1 X")));
+        assert!(preview.iter().any(|line| line.starts_with("G1 X")));
     }
 
     #[test]

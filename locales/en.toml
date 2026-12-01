@@ -170,3 +170,4 @@
 "main.error.get_config_folder" = "Failed to determine config folder"
 "main.error.create_config_folder" = "Failed to create config folder: %{e}"
 "ui.status_bar.mouse" = "Mouse"
+"ui.hint.text_input" = "Type the text and press Enter, Esc cancels"

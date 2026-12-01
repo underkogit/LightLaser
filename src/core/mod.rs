@@ -1,5 +1,6 @@
 pub mod bounding_box;
 pub mod config;
+pub mod fonts;
 pub mod gcode;
 pub mod geometry;
 pub mod image;

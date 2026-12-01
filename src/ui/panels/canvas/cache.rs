@@ -35,7 +35,22 @@ pub fn layer_cache_key(layer: &Layer) -> Option<String> {
         LayerSource::Gcode { path } => Some(format!("gcode::{}::{}", path, mirror)),
         LayerSource::Gerber { path } => Some(format!("gerber::{}::{}", path, mirror)),
         LayerSource::Vector => None,
-        LayerSource::Text { content, font_size_mm } => Some(format!("text::{}::{}", content, font_size_mm)),
+        LayerSource::Text {
+            content,
+            font_size_mm,
+            font_family,
+        } => Some(format!(
+            "text::{}::{}::{}::{}::{}::{}::{}::{}::{}",
+            content,
+            font_size_mm,
+            font_family,
+            layer.params.pixels_per_mm,
+            layer.params.threshold,
+            layer.params.invert,
+            layer.params.dither,
+            size,
+            mirror,
+        )),
     }
 }
 

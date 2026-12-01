@@ -188,6 +188,20 @@ pub struct SegmentCacheEntry {
     pub bbox: Option<(f64, f64, f64, f64)>,
 }
 
+/// Text being typed on the canvas.
+///
+/// `anchor` is the bottom left corner the text was placed at; it is only set for a text that
+/// has just been dropped on the canvas, while one being edited reuses the box of its layer.
+///
+/// `armed` is set once the field has been drawn on the canvas: the press that opened the field
+/// is still in flight on that very frame and must not count as a click away from it.
+pub struct TextEdit {
+    pub layer: usize,
+    pub content: String,
+    pub anchor: Option<(f64, f64)>,
+    pub armed: bool,
+}
+
 pub struct CanvasState {
     pub zoom: f32,
     pub offset: Vec2,
@@ -204,7 +218,7 @@ pub struct CanvasState {
     pub preview_window: PreviewWindow,
     pub gcode_window: GcodeWindow,
     /// Text editing state: layer index and current content being edited.
-    pub editing_text: Option<(usize, String)>,
+    pub editing_text: Option<TextEdit>,
 }
 
 impl std::fmt::Debug for CanvasState {

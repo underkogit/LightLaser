@@ -5,6 +5,9 @@ use crate::core::tools::tool::{
 };
 use crate::core::vector::CurvePoint;
 
+/// Height of a freshly placed text, in millimetres.
+pub const DEFAULT_FONT_SIZE_MM: f64 = 10.0;
+
 pub struct TextTool {
     pending: Option<CurvePoint>,
 }
@@ -35,7 +38,7 @@ impl Tool for TextTool {
     }
 
     fn hint(&self) -> &'static str {
-        "click to place text, Esc to cancel"
+        "click to place text, type it and press Enter"
     }
 
     fn handle(&mut self, event: ToolEvent, ctx: &ToolContext) -> ToolResponse {
@@ -45,8 +48,8 @@ impl Tool for TextTool {
                 self.pending = Some(p);
                 ToolResponse::Commit(vec![ToolCommit::TextAt {
                     position: p,
-                    content: "Text".into(),
-                    font_size_mm: 10.0,
+                    font_size_mm: DEFAULT_FONT_SIZE_MM,
+                    font_family: crate::core::fonts::DEFAULT_FONT_FAMILY.to_string(),
                 }])
             }
             ToolEvent::Escape => {

@@ -1,5 +1,6 @@
 use rust_i18n::t;
 
+use crate::core::fonts::{GENERIC_FAMILIES, system_families};
 use crate::core::layer::{EngraveMode, Layer, LayerParams, LayerSource};
 use crate::ui::LaserApp;
 
@@ -110,7 +111,12 @@ impl LaserApp {
                 .to_string();
             let mut font_size = self.project.layers[idx]
                 .text_font_size()
-                .unwrap_or(10.0);
+                .unwrap_or(crate::core::tools::DEFAULT_FONT_SIZE_MM);
+            let mut font_family = self.project.layers[idx]
+                .text_font_family()
+                .unwrap_or(crate::core::fonts::DEFAULT_FONT_FAMILY)
+                .to_string();
+            let mut apply = false;
 
             let text_resp = ui.add_sized(
                 egui::vec2(ui.available_width(), 80.0),
@@ -118,22 +124,55 @@ impl LaserApp {
                     .desired_rows(4)
                     .hint_text("Enter text here..."),
             );
+            apply |= text_resp.changed();
+
+            ui.horizontal(|ui| {
+                ui.label("Font:");
+                egui::ComboBox::from_id_salt("text_font_family")
+                    .width(180.0)
+                    .height(320.0)
+                    .selected_text(font_family.clone())
+                    .show_ui(ui, |ui| {
+                        for generic in GENERIC_FAMILIES {
+                            apply |= ui
+                                .selectable_value(&mut font_family, generic.to_string(), generic)
+                                .clicked();
+                        }
+
+                        ui.separator();
+
+                        for family in system_families() {
+                            apply |= ui
+                                .selectable_value(&mut font_family, family.clone(), family)
+                                .clicked();
+                        }
+                    })
+                    .response
+                    .on_hover_text(&font_family);
+            });
 
             ui.horizontal(|ui| {
                 ui.label("Font size (mm):");
-                ui.add(egui::DragValue::new(&mut font_size).speed(0.1).range(1.0..=100.0).suffix(" mm"));
+                apply |= ui
+                    .add(
+                        egui::DragValue::new(&mut font_size)
+                            .speed(0.1)
+                            .range(1.0..=100.0)
+                            .suffix(" mm"),
+                    )
+                    .changed();
             });
 
-            if text_resp.lost_focus() || text_resp.changed() || ui.button("Apply").clicked() {
-                self.project.layers[idx].set_text(text_content, font_size);
-                self.right_panel_state.text_edit_layer = None;
+            if ui.button("Apply").clicked() {
+                apply = true;
             }
 
-            if text_resp.gained_focus() {
+            if text_resp.gained_focus() || text_resp.has_focus() {
                 self.right_panel_state.text_edit_layer = Some(idx);
             }
-            if text_resp.has_focus() {
-                self.right_panel_state.text_edit_layer = Some(idx);
+
+            if apply {
+                self.project.layers[idx].set_text(text_content, font_size, font_family);
             }
         }
 
@@ -263,4 +302,61 @@ impl LaserApp {
 /// the canvas draws, measures and hit-tests.
 fn layer_position(layer: &Layer) -> (f64, f64) {
     layer.bounds().map(|b| (b.0, b.1)).unwrap_or((0.0, 0.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use egui::{Pos2, RawInput, Rect, vec2};
+
+    use crate::core::fonts::DEFAULT_FONT_FAMILY;
+    use crate::core::layer::{Layer, LayerSource};
+    use crate::ui::LaserApp;
+
+    fn app_with_text(font_family: &str) -> LaserApp {
+        let mut app = LaserApp::for_test();
+        app.project.add_layer(Layer::new(
+            "Text".to_string(),
+            LayerSource::Text {
+                content: "Laser".to_string(),
+                font_size_mm: 10.0,
+                font_family: font_family.to_string(),
+            },
+        ));
+        app
+    }
+
+    fn render(app: &mut LaserApp, ctx: &egui::Context, frames: usize) {
+        for _ in 0..frames {
+            let input = RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 900.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.ui_layer_params(ui, 0));
+            output.textures_delta.clear();
+        }
+    }
+
+    #[test]
+    fn the_font_selector_keeps_the_font_the_layer_was_saved_with() {
+        let mut app = app_with_text("Consolas");
+        let ctx = egui::Context::default();
+
+        render(&mut app, &ctx, 3);
+
+        assert_eq!(app.project.layers[0].text_content(), Some("Laser"));
+        assert_eq!(app.project.layers[0].text_font_family(), Some("Consolas"));
+    }
+
+    #[test]
+    fn the_font_selector_shows_the_default_family_for_a_layer_without_one() {
+        let mut app = app_with_text(DEFAULT_FONT_FAMILY);
+        let ctx = egui::Context::default();
+
+        render(&mut app, &ctx, 2);
+
+        assert_eq!(
+            app.project.layers[0].text_font_family(),
+            Some(DEFAULT_FONT_FAMILY)
+        );
+    }
 }
