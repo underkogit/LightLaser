@@ -3,6 +3,10 @@
 ![LightLaser](images/LightLaser_aQjJS8K7E0.png)
 ![LightLaser](images/LightLaser_kVOATA2Uyo.png)
 
+![LightLaser](images/LightLaser_IvMNlf1x6Z.gif)
+![LightLaser](images/LightLaser_MDbZ5oJqey.gif)
+![LightLaser](images/LightLaser_v5rl1Bplns.gif)
+
 LightLaser is a desktop laser engraving and cutting control application written in Rust. It
 composes jobs from images, SVG files, G-code and Gerber files, and vector shapes drawn on the
 canvas, then streams the resulting G-code to a GRBL-based laser controller over a serial port.
